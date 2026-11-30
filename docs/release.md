@@ -10,7 +10,7 @@ change (see [pin maintenance](pin-maintenance.md)). Do not conflate them.
 ## Versioning
 
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html), tracked in
-`manifest.json` `version` (currently `0.2.1`) and listed in `CHANGELOG.md`
+`manifest.json` `version` (currently `0.2.5`) and listed in `CHANGELOG.md`
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
 - **MAJOR** — a change that breaks existing installs without a migration.
@@ -72,10 +72,15 @@ in the docs in the same change:
   checksums.
 - [supported-environments.md](supported-environments.md#pinned-versions) — the
   pinned-versions table.
-- [prerequisites.md](prerequisites.md) — the `filen` CLI row.
+- [prerequisites.md](prerequisites.md) — the `filen` CLI and rclone rows.
 - [pin-maintenance.md](pin-maintenance.md) — the runbook's examples.
-- [upstream-filen-rs-0.2.8-mount-panic.md](upstream-filen-rs-0.2.8-mount-panic.md)
-  — only if the pin moves *past* the version that fixes the panic.
+- [README.md](README.md) — the beta note and the version sentence.
+- [SECURITY.md](SECURITY.md) — the mount-state and upstream-issue notes.
+- Historical write-ups
+  ([0.2.8 mount panic](upstream-filen-rs-0.2.8-mount-panic.md),
+  [rclone argv secrets](upstream-filen-rs-rclone-argv-secrets.md)) keep their
+  original version facts; update only a claim that says they are the *current*
+  pin.
 
 `setup doctor` compares the pinned `FILEN_VERSION` against the installed marker
 `~/.local/share/omarchy-filen/filen.version`, so a stale install is visible

@@ -8,6 +8,43 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-11-30
+
+### Changed
+
+- Pin `filen` **0.3.1** (from 0.2.9) and its vendored rclone **1.74.4** (from
+  1.74.2). 0.3.1 is the current stable release and the first line with the
+  single-`rclone rcd` mount, the 0.3 JSON contract, and the upstream
+  rclone-argv fix.
+- The mount unit now allows `filen`'s 30-second upload drain before systemd
+  escalates (`TimeoutStopSec=45`).
+
+### Fixed
+
+- The status fragment producer accepts the 0.3.x `list-recents` array (filtering
+  directory entries and using each item's absolute `path`) as well as the legacy
+  0.2.x `{"directories","files"}` object. This keeps upgrades and rollbacks
+  working.
+- The weekly upstream-pin check reads the vendored rclone version from
+  `filen-sdk-rs/src/rclone/binary/managed.rs` in 0.3.x, with a fallback to the
+  old wrapper path.
+- `setup mount-run` recreates the mount folder before starting `filen`. The
+  live E2E found that `uninstall` removes an empty mount folder and the
+  subsequent reinstall then failed with `the mount point is not a usable
+  directory ... (missing)`.
+- The live E2E now enables and starts the mount unit when a credential is
+  already present instead of skipping straight to a wait that could never
+  succeed.
+
+### Security
+
+- `filen` 0.3.1 includes the fix for
+  [filen-rs#20](https://github.com/FilenCloudDienste/filen-rs/issues/20): rclone
+  RC credentials and the Filen API key are no longer passed in process
+  arguments. 0.2.9 (the previous pin) was affected. [SECURITY.md](SECURITY.md)
+  and [the historical write-up](docs/upstream-filen-rs-rclone-argv-secrets.md)
+  are updated.
+
 ## [0.2.4] - 2026-10-09
 
 ### Security
