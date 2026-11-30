@@ -9,9 +9,9 @@ API. CI covers the two automated layers.
 
 | Check | Command | Result |
 |---|---|---|
-| Python tests (unit + integration) | `python3 -m unittest discover -s tests` | **135 tests, OK** |
-| Model/presentation assertions | `node tests/model.test.js` | **49 assertions, OK** |
-| Hermetic integration suite | `python3 -m unittest discover -s tests/integration` | **28 tests, OK** |
+| Python tests (unit + integration) | `python3 -m unittest discover -s tests` | **142 tests, OK** |
+| Model/presentation assertions | `node tests/model.test.js` | **57 assertions, OK** |
+| Hermetic integration suite | `python3 -m unittest discover -s tests/integration` | **29 tests, OK** |
 | Python coverage (`bin/status`) | `python3 -m coverage run -m unittest discover -s tests && python3 -m coverage report` | **93%** (reported in CI) |
 | Manifest valid | `omarchy plugin validate .` | exit 0 |
 | Helper emits the contract (no `filen`) | `./bin/status` | `{"ok":true,"installed":false,…}` exit 0 |
@@ -56,7 +56,7 @@ Run on a **clean Omarchy box** with a real Filen account. Record the result of
 each step.
 
 1. **Install.** On a machine with no plugin state:
-   `bin/setup install` downloads the pinned `filen` (0.2.9) and rclone seed,
+   `bin/setup install` downloads the pinned `filen` (0.3.1) and rclone seed,
    writes the three marked units, and `daemon-reload`s. `setup doctor` reports
    `healthy`; `setup check` reports every prerequisite `ok`. The panel/bar shows
    **Install** only before this and never a misleading control.
@@ -70,8 +70,10 @@ each step.
      and is gone after it stops.
 3. **Mount on the first attempt.** `~/Filen` appears without a retry;
    `systemctl --user status omarchy-filen-mount.service` is `active`; the panel
-   shows **Mounted**. `rclone.conf` exists only under `$XDG_RUNTIME_DIR/filen/`
-   and **not** on persistent disk. No `File exists` in the journal.
+   shows **Mounted**. 0.3.x keeps the account configuration in memory: no
+   `rclone.conf` exists under `$XDG_RUNTIME_DIR/filen/` or persistent disk; the
+   rclone state dir holds a 0600 htpasswd file (a SHA-1) plus runtime pid/lock
+   files. No `File exists` in the journal.
 4. **Panel controls.** From the panel:
    - **Unmount** → mount goes away; state settles to **Stopped**.
    - **Mount** → state settles to **Mounted**.

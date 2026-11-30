@@ -41,8 +41,8 @@ jobs:
           echo "pins: filen=${FILEN_VERSION} repo=${FILEN_RELEASES_REPO} source=${FILEN_SOURCE_REPO} rclone=${RCLONE_VERSION}"
 
           # --- Resolve the newest upstream tag ---------------------------
-          # filen-rs ships pre-release tags, so /releases/latest does not
-          # apply: list releases and take the newest by publication date.
+          # filen-rs may publish pre-release tags, so /releases/latest is not
+          # reliable: list releases and take the newest by publication date.
           # Returns an empty string (never fails the step) when unresolvable.
           latest_tag() {
             local repo="$1"
@@ -55,27 +55,40 @@ jobs:
           echo "latest: filen=${FILEN_LATEST:-<unresolved>}"
 
           # --- Resolve the rclone the pinned filen build expects ----------
-          # filen-rs vendors a fixed rclone per CLI release in
-          # filen-rclone-wrapper/src/rclone_installation.rs; the plugin must
+          # filen-rs vendors a fixed rclone per CLI release. 0.3.x keeps it in
+          # filen-sdk-rs/src/rclone/binary/managed.rs; older releases used
+          # filen-rclone-wrapper/src/rclone_installation.rs. The plugin must
           # pre-seed that exact build or filen ignores the seed. Comparing
           # against the newest rclone release would be wrong — rclone ships far
           # more often than filen-rs and the plugin only ever uses the vendored
           # one. Returns empty (never fails the step) when unresolvable.
           expected_rclone() {
-            local repo="$1" tag="$2"
+            local repo="$1" tag="$2" source value
             [ -n "$repo" ] && [ -n "$tag" ] || return 1
-            gh api "repos/${repo}/contents/filen-rclone-wrapper/src/rclone_installation.rs?ref=filen-cli%40v${tag}" \
-              --jq '.content' 2>/dev/null \
-              | base64 -d 2>/dev/null \
-              | sed -n 's/.*RCLONE_VERSION: *&str *= *"\([^"]*\)".*/\1/p' \
-              | head -n1 || true
+            for source in \
+              "filen-sdk-rs/src/rclone/binary/managed.rs" \
+              "filen-rclone-wrapper/src/rclone_installation.rs"
+            do
+              value="$(
+                gh api "repos/${repo}/contents/${source}?ref=filen-cli%40v${tag}" \
+                  --jq '.content' 2>/dev/null \
+                  | base64 -d 2>/dev/null \
+                  | sed -n 's/.*RCLONE_VERSION: *&str *= *"\([^"]*\)".*/\1/p' \
+                  | head -n1 || true
+              )"
+              if [ -n "$value" ]; then
+                printf '%s\n' "$value"
+                return 0
+              fi
+            done
+            return 1
           }
 
           RCLONE_EXPECTED="$(expected_rclone "$FILEN_SOURCE_REPO" "$FILEN_VERSION")"
           echo "rclone vendored by filen ${FILEN_VERSION}: ${RCLONE_EXPECTED:-<unresolved>}"
 
           # --- Decide whether a pin is behind ----------------------------
-          # Uses version-sort so 0.2.10 > 0.2.9. An unresolved latest tag is
+          # Uses version-sort so 0.3.10 > 0.3.9. An unresolved latest tag is
           # treated as "not behind" to avoid false alarms.
           is_behind() {
             local pin="$1" latest="$2"

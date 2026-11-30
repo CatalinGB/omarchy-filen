@@ -8,22 +8,21 @@ one **non-secret** JSON document that the panel reads. The panel never runs
 
 ## 1. CLI invocation contract
 
-- **`--json` is a global flag and must come *before* the subcommand.**
-  Correct: `filen --skip-update --json stat /`.
-  Wrong: `filen stat / --json` → clap usage error (`unexpected argument '--json'`).
-  *(Verified live; the source has `json` on `CliArgs`, not on the subcommands.)*
+- **`--json` is accepted before or after the subcommand in 0.3.x.** The helper
+  keeps its original `filen --skip-update --json …` form; both
+  `filen --json ls` and `filen ls --json` work. *(Verified live on 0.3.1.)*
 - Always pass `--skip-update` (the updater otherwise hits GitHub and, on failure,
   can abort a non-interactive run).
 - Always pass `--auth-config-path <cred>` (from the systemd credential) so the
   CLI never falls back to a keyring or an interactive prompt.
 - Pin `--config-dir` to the unit's tmpfs (`%t/filen`).
 - **Exit-code contract:** exit `0` ⇒ JSON on stdout. **Any non-zero exit ⇒ no JSON
-  on stdout**; the message is human text on stderr. Treat non-zero as
-  "unavailable", never parse stdout.
+  on stdout**; with `--json`, stderr carries one error object
+  `{"error": {"message", "kind", "exitCode"}}`. Treat non-zero as "unavailable",
+  never parse stdout.
 - **Never an interactive prompt in the service:** a non-TTY `filen` with no valid
-  credential exits `1` with
-  `✘ Failed to read input from terminal. Please ensure that the terminal supports interactive input.`
-  (verified). Wrong credentials exit `1` with `✘ Email or password wrong`
+  credential exits `2` with a `usage` error naming the missing login (verified).
+  Wrong credentials exit `1` with `{"error":{"message":"Email or password wrong",…}}`
   (verified). The service must always supply a credential, and the panel must
   never invoke `filen` at all.
 
@@ -34,8 +33,8 @@ one **non-secret** JSON document that the panel reads. The panel never runs
 | `filen … stat /` | `{"type":"drive","usedStorage":<int>,"totalStorage":<int>,"files":<int>,"directories":<int>}` |
 | `filen … stat <file>` | `{"name","type":"file","size","modified","created","uuid"}` (`modified`/`created` nullable) |
 | `filen … stat <dir>` | `{"name","type":"directory","size","files","directories","created","uuid"}` |
-| `filen … ls [dir]` | `{"directories":["name",…],"files":["name",…]}` — **names only, no size/mtime** |
-| `filen … list-recents` | `{"directories":["/abs/path",…],"files":["/abs/path",…]}` — **paths only** |
+| `filen … ls [dir]` | 0.3.x: an **array** of item objects `{"name","type",…}` (0.2.x returned `{"directories","files"}`). The service does not call `ls`; listed for reference. |
+| `filen … list-recents` | 0.3.x: `[{"name","type","path","size","modified",…},…]` — an **array**, `path` is the absolute drive path (or `null`). 0.2.x returned `{"directories":[…],"files":[…]}`; the helper accepts both. |
 
 *(Shapes read from `filen-cli/src/commands/fs_cmds.rs`; `--json` output for
 authenticated calls not live-verified — needs a real account.)*
@@ -105,23 +104,22 @@ Failure document (the service always writes valid JSON):
 | `files[]` | `list-recents` + `stat` (ticket 04) | `{name,path,folder,modifiedTs,sizeBytes}`; `list-recents` → top K → `stat` each; slow cadence, cached. `path` is the **Filen-drive** path (rooted at `/`, e.g. `/a/one.txt`), not a local path; the panel joins it with `mountPath` before opening it. |
 | `checkedAt` | service | epoch seconds |
 
-## 3. Live samples captured (binary 0.2.8, x86_64)
+## 3. Live samples captured (binary 0.3.1, x86_64)
 
 ```
 $ filen --version
-Filen CLI 0.2.8
+Filen CLI 0.3.1
 
-$ filen --skip-update --config-dir <tmp> --json stat /   # no credential, no tty
-✘ Failed to read input from terminal. Please ensure that the terminal supports interactive input.
-[exit=1]
+$ filen --skip-update --json --config-dir <tmp> stat /   # no credential, no tty
+{"error":{"message":"Not logged in: log in with --email and --password, or with --auth-config-path: Cannot ask \"Email:\": stdin is not a terminal.","kind":"usage","exitCode":2}}
+[exit=2]
 
 $ filen --skip-update --json --config-dir <tmp> --email nobody@example.com --password wrongpass stat /
-✘ Email or password wrong
+{"error":{"message":"Email or password wrong","kind":"failure","exitCode":1}}
 [exit=1]
 
-$ filen --skip-update --config-dir <tmp> stat / --json   # wrong flag placement
-error: unexpected argument '--json' found
-Usage: filen stat <FILE_OR_DIRECTORY>
+$ filen --skip-update --config-dir <tmp> stat / --json   # accepted after the command
+{"error":{"message":"Not logged in: …","kind":"usage","exitCode":2}}
 ```
 
 Config dir after unauthenticated runs contains only `logs/` — no credential
@@ -130,6 +128,9 @@ files are created.
 ## 4. Open items
 
 - Authenticated `stat /`, `ls`, and `list-recents` JSON samples need a real
-  account; not captured here (would require user credentials).
+  account; not captured here (would require user credentials). The 0.3.x shapes
+  are taken from the CLI source and the unauthenticated error samples above.
 - `files[]` source decided in ticket 04: `list-recents` → top K → `stat` each.
+  The helper filters 0.3.x directory entries and accepts the legacy 0.2.x
+  `{"directories","files"}` shape during upgrades.
 - The service's write cadence / debounce is ticket 06.

@@ -26,7 +26,7 @@ SETUP = REPO / "bin" / "setup"
 STATUS = REPO / "bin" / "status"
 
 MARKER = "# Managed by the io.github.catalingb.filen Omarchy plugin; do not edit."
-FILEN_VERSION = "0.2.9"
+FILEN_VERSION = "0.3.1"
 
 # ------------------------------------------------------------------ fakes
 
@@ -122,7 +122,7 @@ case "$*" in
   *"stat /a/two.txt"*)
     echo '{"name":"two.txt","type":"file","size":20,"modified":1700000000,"created":null,"uuid":"u2"}' ;;
   *"list-recents"*)
-    echo '{"directories":["/a"],"files":["/a/one.txt","/a/two.txt"]}' ;;
+    echo '[{"name":"a","type":"directory","path":"/a","created":null,"favorited":false,"uuid":"d1"},{"name":"one.txt","type":"file","path":"/a/one.txt","size":10,"modified":"2026-01-02T03:04:05Z","created":null,"favorited":false,"uuid":"u1"},{"name":"two.txt","type":"file","path":"/a/two.txt","size":20,"modified":1700000000,"created":null,"favorited":false,"uuid":"u2"}]' ;;
   *"stat /"*)
     echo '{"type":"drive","usedStorage":1000,"totalStorage":4000,"files":3,"directories":1}' ;;
   *) exit 0 ;;

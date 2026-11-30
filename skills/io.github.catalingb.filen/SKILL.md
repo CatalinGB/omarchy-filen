@@ -8,7 +8,7 @@ description: The Filen end-to-end-encrypted cloud drive mounted in the Omarchy b
 `io.github.catalingb.filen` mounts a Filen account as a FUSE mount under a
 systemd **user** service and surfaces it in the Omarchy bar. This is a **mount,
 not a sync client**: there is no offline copy, it is a single account, and the
-pinned `filen-rs` CLI is a pre-release. The credential is held only by the
+pinned `filen-rs` CLI is a public beta. The credential is held only by the
 units, never by the panel or the bar.
 
 ## State

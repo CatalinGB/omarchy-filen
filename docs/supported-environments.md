@@ -28,8 +28,8 @@ installed by hand. `bin/setup check` reports the same set.
 
 | Arch | `filen` asset | rclone target |
 |---|---|---|
-| x86_64 | `filen-cli-<ver>-x86_64-unknown-linux-<libc>` | `rclone-v1.74.2-linux-amd64` |
-| aarch64 | `filen-cli-<ver>-aarch64-unknown-linux-<libc>` | `rclone-v1.74.2-linux-arm64` |
+| x86_64 | `filen-cli-<ver>-x86_64-unknown-linux-<libc>` | `rclone-v1.74.4-linux-amd64` |
+| aarch64 | `filen-cli-<ver>-aarch64-unknown-linux-<libc>` | `rclone-v1.74.4-linux-arm64` |
 
 Any other `uname -m` is rejected by `bin/setup` with
 `unsupported architecture`.
@@ -41,8 +41,8 @@ The plugin pins both runtimes and updates them deliberately (see
 
 | Runtime | Pinned | Why this version |
 |---|---|---|
-| **`filen` CLI** (`filen-rs`) | **0.2.9** | 0.2.8 panics on `filen mount` (`pipe_output_to_logs`, `Option::unwrap()` on `None`). 0.2.9 fixes it but is published as a **GitHub pre-release**. See the [upstream issue draft](upstream-filen-rs-0.2.8-mount-panic.md). |
-| **rclone** | **1.74.2** | The version `filen-rs` downloads itself; the plugin pre-seeds the same checksum-verified build so it is not re-downloaded on every start. |
+| **`filen` CLI** (`filen-rs`) | **0.3.1** | Current stable 0.3.x release. Includes the fix for [filen-rs#20](https://github.com/FilenCloudDienste/filen-rs/issues/20) (secrets no longer in rclone's argv), the single-`rclone rcd` mount, and the 0.3 JSON contract the helper now consumes. 0.2.8's mount panic remains historical; see [the filed issue](upstream-filen-rs-0.2.8-mount-panic.md). |
+| **rclone** | **1.74.4** | The version `filen-rs` 0.3.1 downloads itself; the plugin pre-seeds the same checksum-verified build so it is not re-downloaded on every start. |
 
 The versions live in `bin/setup` (`FILEN_VERSION`, `RCLONE_VERSION`) and are
 reported by `setup doctor`.

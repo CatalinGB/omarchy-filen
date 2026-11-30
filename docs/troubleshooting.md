@@ -25,7 +25,7 @@ the rclone seed, the unit files, the credential blob, and the mount unit's
 | **Mount point shows `Transport endpoint is not connected`** | A previous `filen`/rclone process died hard (kill, crash, reboot mid-mount) and left a dead FUSE entry. The directory exists but nothing serves it. | The unit cleans this on start; otherwise `fusermount3 -uz "$HOME/Filen"`. See [Stale FUSE mount](#stale-fuse-mount). |
 | **RAM use climbs / cache eats memory** | The VFS cache is RAM-backed and capped by **Cache size limit** (default 4 GB). Large reads fill it up to the cap. | Lower **Cache size limit** in Settings (restarts the mount). See [RAM cache](#ram-cache). |
 | **`Failed to set up credentials: File exists`** in the journal | The unit declares both `RuntimeDirectory=` and `LoadCredentialEncrypted=`; on systemd 261 the user manager's runtime dir and credential scratch space collide. | Should not happen: generated units omit `RuntimeDirectory=` (see [ADR-0005](adr/0005-mount-unit-credential-quirks.md)). If you hand-edited a unit, re-run `setup install` to regenerate it. |
-| **`filen ... panicked ... pipe_output_to_logs`** | An old `filen` 0.2.8 binary is installed instead of the pinned 0.2.9. | `"$PLUGIN/bin/setup" update` to re-fetch the pin. See [pin maintenance](pin-maintenance.md). |
+| **`filen ... panicked ... pipe_output_to_logs`** | A historical `filen` 0.2.8 binary is installed instead of the pinned 0.3.1. | `"$PLUGIN/bin/setup" update` to re-fetch the pin. See [pin maintenance](pin-maintenance.md). |
 | **rclone is re-downloaded on every start** | The pre-seeded rclone is missing from the plugin data dir, so `filen` fetches its own. | `"$PLUGIN/bin/setup" install` (idempotent) to re-seed. `setup doctor` flags a missing seed. |
 
 ## Rotation / rejected credential
@@ -118,11 +118,13 @@ These are design boundaries, not bugs to fix:
   support.
 - **No plan data.** The CLI does not expose the subscription/plan, so the panel's
   `plan` field is always `null`.
-- **tmpfs cache.** `rclone.conf` and the VFS cache live under
-  `$XDG_RUNTIME_DIR/filen/`, so keys never hit persistent disk — at the cost of
-  an ephemeral cache.
-- **Prerelease pin.** The pinned `filen` 0.2.9 is a GitHub pre-release, chosen
-  because 0.2.8 panics on mount. Updating the pin is deliberate; see
+- **tmpfs cache.** The rclone state and VFS cache live under
+  `$XDG_RUNTIME_DIR/filen/`; 0.3.x keeps the account configuration in memory and
+  writes only a 0600 RC htpasswd file (a SHA-1), so keys never hit persistent
+  disk — at the cost of an ephemeral cache.
+- **Deliberate pin.** The pinned `filen` 0.3.1 is updated deliberately, not by
+  `/releases/latest`; it includes the upstream rclone-argv fix
+  ([filen-rs#20](https://github.com/FilenCloudDienste/filen-rs/issues/20)). See
   [pin maintenance](pin-maintenance.md).
 - **No desktop trash.** Deleting through `~/Filen` removes the server-side item
   (Filen keeps its own trash); it does not go to the XDG desktop trash.

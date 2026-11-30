@@ -32,8 +32,8 @@ resolved; the release/marketplace work lives in
 Known, intentional limitations (not bugs) are recorded in
 [`docs/supported-environments.md`](docs/supported-environments.md) and
 [`docs/troubleshooting.md`](docs/troubleshooting.md): this is a **mount**, not a
-sync client (no offline folder); **single account**; the pinned `filen-rs` 0.2.9
-is a **pre-release**; no plan/subscription data.
+sync client (no offline folder); **single account**; the pinned `filen-rs` 0.3.1
+is a public beta; no plan/subscription data.
 
 # Open points / future extensions
 

@@ -73,6 +73,13 @@ step_provision() {
   step "Provision (interactive; the one human step)"
   if [[ -e "$CREDENTIAL" ]]; then
     pass "credential already present (skipping sign-in)"
+    # setup install does not start the mount; provision normally does. Without
+    # a fresh sign-in, start it here so the rest of the pass can run.
+    if systemctl --user enable --now "$MOUNT_UNIT"; then
+      pass "mount unit enabled and started with the existing credential"
+    else
+      fail "could not start the mount unit with the existing credential"
+    fi
     return 0
   fi
   if [[ ! -t 0 ]]; then

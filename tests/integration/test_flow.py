@@ -213,6 +213,7 @@ class MountRunFlowTest(_Base):
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(root.is_dir(), "missing mount root is created")
         link = cfg / "rclone" / target
         self.assertTrue(link.is_symlink(), "rclone pre-seed symlink")
         self.assertEqual(

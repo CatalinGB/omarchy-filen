@@ -1,4 +1,7 @@
-# Upstream issue — `filen mount` panics in `pipe_output_to_logs` on 0.2.8
+# Upstream issue (historical) — `filen mount` panics in `pipe_output_to_logs` on 0.2.8
+
+> The plugin now pins `filen` **0.3.1**, so this document is historical. It is
+> kept as the reproduction that moved the pin from 0.2.8 to 0.2.9.
 
 **Status: filed** → [`FilenCloudDienste/filen-rs#19`](https://github.com/FilenCloudDienste/filen-rs/issues/19)
 (ticket H23). Below is the filed body; the panic line `113:52` and the

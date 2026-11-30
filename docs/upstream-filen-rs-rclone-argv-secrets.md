@@ -1,13 +1,17 @@
-# Upstream issue (draft) — `filen`/rclone expose secrets on the command line
+# Upstream issue (filed, fixed) — `filen`/rclone expose secrets on the command line
 
-**Status: draft, not filed.** This documents an upstream `filen-rs` weakness
-the plugin cannot fix in its own code; it is the follow-up to the marketplace
-security review. Do not file without the owner's go-ahead. No credentials or
-account data are included.
+**Status: filed as
+[`FilenCloudDienste/filen-rs#20`](https://github.com/FilenCloudDienste/filen-rs/issues/20)
+and fixed in 0.3.0** (commit
+[`c8bc9fb`](https://github.com/FilenCloudDienste/filen-rs/commit/c8bc9fb2969314930cb629aeb3b87b562414439f),
+first shipped in 0.3.0/0.3.1). This document is kept as the historical evidence
+for the 0.2.x releases; the plugin now pins 0.3.1, which uses a single
+`rclone rcd` with an in-memory config and an htpasswd file instead of argv
+secrets. No credentials or account data are included.
 
 Source reviewed: [`FilenCloudDienste/filen-rs`](https://github.com/FilenCloudDienste/filen-rs),
 `filen-rclone-wrapper/src/rclone_installation.rs` at tag `filen-cli@v0.2.9`
-(the pinned build). Line numbers are from that tag.
+(the then-pinned build). Line numbers are from that tag.
 
 ---
 
@@ -77,9 +81,13 @@ than one local user — or any process running as another user — it is a
 confidentiality/integrity escalation: the RC password grants access to the
 mounted Filen files for the life of the mount.
 
-## Plugin-side mitigation
+## Resolution
 
-The plugin does not control the `filen`→`rclone` command line, so it cannot
-remove the arguments. It documents the risk and recommends mounting `/proc`
-with `hidepid=2` (see [SECURITY.md](../SECURITY.md)); it is also pinning a fixed
-`filen` release once upstream ships one.
+The plugin could not change the `filen`→`rclone` command line itself, so it
+documented the risk and waited for an upstream fix. That fix is now in the
+pinned **0.3.1**: rclone starts as one `rcd` whose argv carries only an htpasswd
+**path** (the file holds a SHA-1, mode 0600), the account config is created over
+the authenticated RC API and kept in memory, `RCLONE_*` variables are stripped
+from the child environment, and `rclone obscure` reads the password from stdin.
+See [SECURITY.md](../SECURITY.md) for the current model; rolling back below
+0.3.0 reintroduces the exposure on multi-user machines.

@@ -16,8 +16,27 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 SETUP = REPO / "bin" / "setup"
 MARKER = "# Managed by the io.github.catalingb.filen Omarchy plugin; do not edit."
+FILEN_VERSION = "0.3.1"
+RCLONE_VERSION = "1.74.4"
 
 FAKE_FILEN = """#!/usr/bin/env bash
+case "$*" in
+  *"stat /a/one.txt")
+    echo '{"name":"one.txt","type":"file","size":10,"modified":"2026-01-02T03:04:05Z","created":null,"uuid":"u1"}' ;;
+  *"stat /a/two.txt")
+    echo '{"name":"two.txt","type":"file","size":20,"modified":1700000000,"created":null,"uuid":"u2"}' ;;
+  *"list-recents")
+    echo '[{"name":"a","type":"directory","path":"/a","created":null,"favorited":false,"uuid":"d1"},{"name":"one.txt","type":"file","path":"/a/one.txt","size":10,"modified":"2026-01-02T03:04:05Z","created":null,"favorited":false,"uuid":"u1"},{"name":"two.txt","type":"file","path":"/a/two.txt","size":20,"modified":1700000000,"created":null,"favorited":false,"uuid":"u2"}]' ;;
+  *"stat /")
+    echo '{"type":"drive","usedStorage":1000,"totalStorage":4000,"files":3,"directories":1}' ;;
+  *)
+    echo "unexpected: $*" >&2; exit 1 ;;
+esac
+"""
+
+# 0.2.x emitted a {"directories","files"} object; the helper still accepts it
+# during an in-flight upgrade or a rollback.
+FAKE_FILEN_LEGACY_RECENTS = """#!/usr/bin/env bash
 case "$*" in
   *"stat /a/one.txt")
     echo '{"name":"one.txt","type":"file","size":10,"modified":"2026-01-02T03:04:05Z","created":null,"uuid":"u1"}' ;;
@@ -148,7 +167,9 @@ class Harness:
         target = self.run("rclone-target").stdout.strip()
         write_exec(self.filen_bin, "#!/usr/bin/env bash\nexit 0\n")
         write_exec(self.data_dir / "rclone" / target, "#!/usr/bin/env bash\nexit 0\n")
-        (self.data_dir / "filen.version").write_text("0.2.9\n", encoding="utf-8")
+        (self.data_dir / "filen.version").write_text(
+            FILEN_VERSION + "\n", encoding="utf-8"
+        )
 
     def calls(self):
         if not self.exec_log.exists():
@@ -212,12 +233,18 @@ class SetupTest(unittest.TestCase):
     def test_asset_name_gnu(self):
         result = self.h.run("asset-name", "x86_64", "gnu")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "filen-cli-0.2.9-x86_64-unknown-linux-gnu")
+        self.assertEqual(
+            result.stdout.strip(),
+            f"filen-cli-{FILEN_VERSION}-x86_64-unknown-linux-gnu",
+        )
 
     def test_asset_name_arm_musl(self):
         result = self.h.run("asset-name", "aarch64", "musl")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "filen-cli-0.2.9-aarch64-unknown-linux-musl")
+        self.assertEqual(
+            result.stdout.strip(),
+            f"filen-cli-{FILEN_VERSION}-aarch64-unknown-linux-musl",
+        )
 
     def test_asset_name_rejects_unknown_architecture(self):
         result = self.h.run("asset-name", "sparc", "gnu")
@@ -227,19 +254,19 @@ class SetupTest(unittest.TestCase):
     def test_rclone_target_arch_mapping(self):
         self.assertEqual(
             self.h.run("rclone-target", "x86_64").stdout.strip(),
-            "rclone-v1.74.2-linux-amd64",
+            f"rclone-v{RCLONE_VERSION}-linux-amd64",
         )
         self.assertEqual(
             self.h.run("rclone-target", "aarch64").stdout.strip(),
-            "rclone-v1.74.2-linux-arm64",
+            f"rclone-v{RCLONE_VERSION}-linux-arm64",
         )
 
     def test_filen_checksum_pins_each_platform(self):
         expected = {
-            ("x86_64", "gnu"): "a86b22a2d0f0f32cf4ff24113dbf57fc274d85bbc83f42f9f4c248a1767aca29",
-            ("x86_64", "musl"): "9beec4db57991491f6464cb6eee8823bcf68a54a6b790133b6aa94717960ea8b",
-            ("aarch64", "gnu"): "166cffcf593fd7dfb1a8b93b75011c084caadb5ffcb9a58ff359ed5381c2c1a6",
-            ("aarch64", "musl"): "30e4293bffcc36a9a4ba95ea3f6c19b1c925bac61f29ebe17fae6d362da90703",
+            ("x86_64", "gnu"): "f2d1fc83b2c4fc3805528f5dec4d86faefb8b665c5e20d780ad6278a19e3de3f",
+            ("x86_64", "musl"): "061f57c74fc64cf8075a49d84b10a6633369e36a8262eec49ad3b9f42084bb6c",
+            ("aarch64", "gnu"): "a24acec9e94d7e11c72d46387192ac8de8c6e0c1ef8e9a891a24d55fa385d6ab",
+            ("aarch64", "musl"): "a6064e3fc0f4e57bb0b437e125aa6c0a23aa6bdfc5d3bd19b560c9731ff5f5e8",
         }
         for (arch, libc), digest in expected.items():
             result = self.h.run("filen-checksum", arch, libc)
@@ -291,6 +318,7 @@ class SetupTest(unittest.TestCase):
             "Restart=on-failure",
             "KillMode=mixed",
             "KillSignal=SIGINT",
+            "TimeoutStopSec=45",
             "ExecStopPost=",
             "LoadCredentialEncrypted=filen-auth",
             "ConditionPathExists=%E/credstore.encrypted/filen-auth",
@@ -552,7 +580,7 @@ class SetupTest(unittest.TestCase):
         self.assertNotIn("curl", "\n".join(self.h.calls()))
         self.assertEqual(
             (self.h.data_dir / "filen.version").read_text(encoding="utf-8").strip(),
-            "0.2.9",
+            FILEN_VERSION,
         )
 
     def test_install_redownloads_when_version_marker_differs(self):
@@ -709,7 +737,7 @@ class SetupTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("doctor: healthy", result.stdout)
-        self.assertIn("ok      filen 0.2.9", result.stdout)
+        self.assertIn(f"ok      filen {FILEN_VERSION}", result.stdout)
         self.assertIn("ok      rclone seed", result.stdout)
         self.assertIn("ok      credential present", result.stdout)
 
@@ -729,7 +757,10 @@ class SetupTest(unittest.TestCase):
         result = self.h.run("doctor")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("stale   filen pinned 0.2.9, installed 0.2.0", result.stdout)
+        self.assertIn(
+            f"stale   filen pinned {FILEN_VERSION}, installed 0.2.0",
+            result.stdout,
+        )
 
     def test_doctor_reports_last_mount_result(self):
         self.h.seed_binaries()
@@ -866,6 +897,32 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(fragment["files"][1]["sizeBytes"], 20)
         self.assertEqual(out.stat().st_mode & 0o777, 0o600)
 
+    def test_export_fragment_accepts_legacy_recents_shape(self):
+        fake = write_exec(self.h.tmp / "filen-legacy", FAKE_FILEN_LEGACY_RECENTS)
+        out = self.h.runtime / "filen" / "api-status.json"
+
+        result = self.h.run(
+            "export-fragment",
+            "--filen",
+            str(fake),
+            "--config-dir",
+            str(self.h.runtime / "filen"),
+            "--auth-config-path",
+            str(self.h.tmp / "auth"),
+            "--out",
+            str(out),
+            "--recents",
+            "2",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        fragment = json.loads(out.read_text(encoding="utf-8"))
+        self.assertIs(fragment["ok"], True)
+        self.assertEqual(
+            [item["name"] for item in fragment["files"]],
+            ["one.txt", "two.txt"],
+        )
+
     def test_export_fragment_failure_writes_valid_json(self):
         fake = write_exec(
             self.h.tmp / "filen-fail",
@@ -893,6 +950,30 @@ class SetupTest(unittest.TestCase):
         fake = write_exec(
             self.h.tmp / "filen-rejected",
             "#!/usr/bin/env bash\necho 'invalid password or 2FA required' >&2\nexit 2\n",
+        )
+        out = self.h.tmp / "api-status.json"
+
+        result = self.h.run(
+            "export-fragment",
+            "--filen",
+            str(fake),
+            "--config-dir",
+            str(self.h.tmp),
+            "--out",
+            str(out),
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        fragment = json.loads(out.read_text(encoding="utf-8"))
+        self.assertIs(fragment["ok"], False)
+        self.assertIs(fragment["authenticated"], False)
+
+    def test_export_fragment_marks_missing_auth_config(self):
+        fake = write_exec(
+            self.h.tmp / "filen-missing-auth",
+            "#!/usr/bin/env bash\n"
+            'echo \'{"error":{"message":"Auth config file not found: /run/creds/filen-auth","kind":"failure","exitCode":1}}\' >&2\n'
+            "exit 1\n",
         )
         out = self.h.tmp / "api-status.json"
 

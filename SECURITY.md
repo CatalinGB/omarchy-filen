@@ -36,7 +36,7 @@ So the keyring is not a way to keep secrets off disk here; it *is* disk.
 | Filen master keys / private key / API key | Never in the plugin; only inside the `filen`/rclone process or the systemd credential |
 | Persistent credential copy | AES-256-GCM, bound to TPM2 + host key + uid + machine-id (`~/.config/credstore.encrypted/filen-auth`) |
 | Plaintext credential | Exists only in `/run/user/<uid>/credentials/<unit>/` (0400), removed when the unit stops |
-| `rclone.conf` (contains the same keys) | Written under a **tmpfs** `--config-dir`, never on persistent disk |
+| rclone configuration (contains the same keys) | Kept **in memory** by `filen` 0.3.x; the tmpfs RC htpasswd file holds only a SHA-1 hash (0600) |
 | Plugin source (QML, helper) | Reads no secret; holds no credential |
 
 ## What is **not** protected (residual risks)
@@ -59,27 +59,18 @@ Stated plainly so no one over-trusts the design:
    read your files — that is the point of a mount.
 6. **Cold-boot / DMA / compromised session** — out of scope for any userspace
    design.
-7. **Secrets on the upstream command lines (multi-user machines).** The pinned
-   `filen` 0.2.9 runs its managed `rclone` with the RC password as an argument
-   (`--rc-pass`, bound to `127.0.0.1`), and briefly passes the Filen API key to
-   `rclone obscure` the same way. On a host where `/proc` is world-readable
-   (no `hidepid`), **another local user can read those arguments** and use the
-   RC password to reach the mount's control API. This is upstream `filen-rs`
-   behaviour — the plugin only supplies the credential *path* and the config
-   directory; `filen-rs` builds the `rclone` command line. The plugin's own
-   processes are credential-free. Report draft:
-   [upstream-filen-rs-rclone-argv-secrets.md](docs/upstream-filen-rs-rclone-argv-secrets.md).
-
-### Mitigating the command-line exposure
-
-On a machine with more than one local user, hide process arguments from other
-users by mounting `/proc` with `hidepid=2` (for example via an `/etc/fstab`
-entry `proc /proc proc defaults,hidepid=2 0 0`, a kernel command-line
-`proc.hidepid=2`, or a small systemd mount unit). Then a user sees only their
-own process arguments. On a **single-user** machine the risk collapses to
-same-UID processes, which item 1 already covers. This is a system setting, not
-something the plugin can apply per unit — systemd's `ProtectProc=` restricts
-what a *unit* sees, not what others see of the unit.
+7. **Upstream command lines in older `filen` releases (resolved).** `filen`
+   0.2.x ran its managed `rclone` with the RC password as `--rc-pass` and
+   briefly passed the Filen API key to `rclone obscure` as an argument. On a
+   host where `/proc` was world-readable, another local user could read those
+   arguments. This was filed as
+   [filen-rs#20](https://github.com/FilenCloudDienste/filen-rs/issues/20) and
+   fixed in `filen` 0.3.0. The pinned **0.3.1** runs one `rclone rcd` whose argv
+   contains only an htpasswd **path** (the file holds a SHA-1, mode 0600), keeps
+   the account configuration in memory, strips `RCLONE_*` from the child's
+   environment, and pipes `rclone obscure` through stdin. The plugin's own
+   processes remain credential-free.
+   [Historical write-up](docs/upstream-filen-rs-rclone-argv-secrets.md).
 
 In short: **"no-knowledge" is about the plugin layer, not about eliminating the
 secret.** The plugin owns no credential; the secret still exists as ciphertext at
@@ -99,14 +90,16 @@ rest and plaintext in RAM while mounted.
 - **Remove:** the credential blob is deleted only by an explicit
   `uninstall --purge`; a normal uninstall leaves it.
 
-## Why the mount writes keys to disk — and why they're in tmpfs
+## Where mount state lives
 
-`filen mount` (rclone-backed) constructs an `rclone.conf` containing the master
-keys, private key, and API key. There is no rclone mechanism to fetch these from
-a keyring at runtime. The plugin therefore points `--config-dir` at a systemd
-`RuntimeDirectory` (tmpfs), so that file never touches persistent media. The cost
-is that the VFS file cache lives in RAM and does not survive reboot; the cache
-size is capped (`--cache-size`) so RAM cannot balloon.
+`filen` 0.2.x wrote an `rclone.conf` containing the master keys, private key, and
+API key. The pinned 0.3.1 does not: it starts `rclone rcd` with an in-memory
+config (`--config ""`), creates the remotes over the authenticated RC API, and
+lets rclone obscure the password options itself. The plugin still points
+`--config-dir` at `$XDG_RUNTIME_DIR` (tmpfs), so the VFS cache, logs, and the
+0600 RC htpasswd file (a SHA-1 of a random password) never touch persistent
+media. The cost is that the VFS file cache lives in RAM and does not survive
+reboot; the cache size is capped (`--cache-size`) so RAM cannot balloon.
 
 ## Hard requirement
 

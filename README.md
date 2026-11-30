@@ -25,9 +25,9 @@ The plugin installs everything it needs: the `filen` binary, rclone, and its
 systemd units. You log in once, and it starts at login.
 
 > **Beta.** `filen-rs` is a public beta. This plugin pins a known-good `filen`
-> version and updates it deliberately — currently **0.2.9** (a pre-release),
-> because 0.2.8 panics on mount. See
-> [docs/supported-environments.md](docs/supported-environments.md).
+> version and updates it deliberately — currently **0.3.1**, which includes the
+> upstream fix for rclone credentials leaking through `/proc/<pid>/cmdline`.
+> See [docs/supported-environments.md](docs/supported-environments.md).
 
 ## Requirements
 
@@ -38,12 +38,13 @@ systemd units. You log in once, and it starts at login.
 - x86_64 or aarch64 (gnu or musl)
 
 The plugin detects anything missing and offers to install it. The full matrix —
-plus the pinned `filen` 0.2.9 / rclone 1.74.2 versions — is in
+plus the pinned `filen` 0.3.1 / rclone 1.74.4 versions — is in
 [docs/supported-environments.md](docs/supported-environments.md).
 
 > **Known limitations.** Filen appears as a **mount, not a sync client** (no
 > offline copy; the RAM cache is lost on reboot), it is **single-account**, and
-> the CLI exposes **no plan data**. The pinned `filen` is a pre-release. See
+> the CLI exposes **no plan data**. The pinned `filen` CLI is still a public
+> beta. See
 > [docs/troubleshooting.md](docs/troubleshooting.md#known-limitations).
 
 ## Install
@@ -132,11 +133,13 @@ settings take effect on the next poll.
 | `~/.config/omarchy-filen/settings.conf` | Live mount settings (mount folder, cache limit) |
 | `~/.config/systemd/user/omarchy-filen-mount.service` | The mount unit |
 | `~/.config/systemd/user/filen-status.{timer,service}` | The slow status/recents timer |
-| `$XDG_RUNTIME_DIR/filen/` | tmpfs: mount point config, `rclone.conf`, VFS cache, status |
+| `$XDG_RUNTIME_DIR/filen/` | tmpfs: mount state, rclone binary/htpasswd, VFS cache, status |
 | `~/.config/omarchy/shell.json` | Bar layout and plugin settings |
 
-**The config directory is tmpfs**, so `rclone.conf` (which contains your Filen
-keys) never touches persistent disk. The trade-off: the file cache lives in RAM
+**The config directory is tmpfs.** `filen` 0.3.x keeps the account configuration
+in memory and never writes an `rclone.conf`; the only key-derived file there is
+a mode-0600 RC htpasswd (a SHA-1 hash, not the password). Nothing key-derived
+touches persistent disk. The trade-off: the file cache lives in RAM
 and is lost on reboot, so cached files are not available offline across restarts.
 See [SECURITY.md](SECURITY.md).
 
@@ -209,7 +212,9 @@ Uninstalling never touches anything stored in Filen.
   `filen`/rclone versions, and what `setup doctor` reports.
 - [docs/release.md](docs/release.md) — the versioning/release runbook.
 - [docs/upstream-filen-rs-0.2.8-mount-panic.md](docs/upstream-filen-rs-0.2.8-mount-panic.md)
-  — the draft upstream issue for the 0.2.8 mount panic.
+  — the filed upstream issue for the historical 0.2.8 mount panic.
+- [docs/upstream-filen-rs-rclone-argv-secrets.md](docs/upstream-filen-rs-rclone-argv-secrets.md)
+  — the filed (and fixed) upstream issue for the rclone credential exposure.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — dev setup, tests, and conventions.
 - [SECURITY.md](SECURITY.md) — the security model.
 

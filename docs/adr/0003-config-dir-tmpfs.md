@@ -1,5 +1,9 @@
 # Run the mount's config dir on tmpfs, accepting an ephemeral cache
 
+> **Historical note (0.3.x):** `filen` 0.3.x no longer writes `rclone.conf`; it
+> keeps the config in memory and starts `rclone rcd` with `--config ""`. The
+> tmpfs decision and its ephemeral-cache trade-off still stand.
+
 `filen mount` writes `rclone.conf` — containing the master keys, private key, and
 API key — and the VFS file cache under a single `--config-dir`, and that cache
 path cannot be redirected (`filen mount`'s trailing `rclone_args` reject hyphen

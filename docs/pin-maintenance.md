@@ -1,34 +1,37 @@
 # Dependency-pin maintenance
 
 `io.github.catalingb.filen` pins the two runtimes it downloads and runs them exactly as
-pinned. This is the runbook for moving a pin safely. It exists because the
-`filen` CLI is a public beta and, at the time of writing, the pin is a
-**pre-release** chosen to dodge a crash.
+pinned. This is the runbook for moving a pin safely. The `filen` CLI is a public
+beta, so the pin moves deliberately rather than tracking `/releases/latest`.
 
 ## Why the pin is what it is
 
-`filen` **0.2.8** (the latest *stable* release) **panics on `filen mount`**: after
-resolving rclone it hits `Option::unwrap()` on `None` in
-`pipe_output_to_logs` (`filen-rclone-wrapper/src/rclone_installation.rs`) and
-aborts before mounting. The plugin therefore pins **0.2.9**, the release that
-fixes it, even though GitHub marks 0.2.9 `"prerelease": true`. The full
-reproduction is in
+The plugin previously pinned **0.2.9** to dodge the 0.2.8 mount panic; that
+history is kept in
 [upstream-filen-rs-0.2.8-mount-panic.md](upstream-filen-rs-0.2.8-mount-panic.md).
+The current pin is **0.3.1**, the current stable release, which includes:
 
-Because a pre-release is not served by `/releases/latest`, `bin/setup` fetches
-the pinned tag directly (`releases/download/${FILEN_VERSION}/…`) and verifies
-the download against a **SHA-256 pinned in `bin/setup`** (`FILEN_CHECKSUM_*`,
-one per arch/libc). The install fails closed: a mismatch — or a missing pin —
-refuses to install rather than running unverified bytes. `OMARCHY_FILEN_SHA256`
-overrides the pin for an out-of-band build.
+- the fix for [filen-rs#20](https://github.com/FilenCloudDienste/filen-rs/issues/20):
+  rclone RC credentials and the Filen API key no longer appear in process
+  arguments;
+- the single-`rclone rcd` mount (in-memory config, no `rclone.conf`);
+- the 0.3 JSON contract: `list-recents` is an array of item objects, while
+  `stat` and `stat /` keep the shapes the helper already parses.
+
+`bin/setup` fetches the pinned tag directly
+(`releases/download/${FILEN_VERSION}/…`) and verifies the download against a
+**SHA-256 pinned in `bin/setup`** (`FILEN_CHECKSUM_*`, one per arch/libc). The
+install fails closed: a mismatch — or a missing pin — refuses to install rather
+than running unverified bytes. `OMARCHY_FILEN_SHA256` overrides the pin for an
+out-of-band build.
 
 ## Where the pins live
 
 | Pin | Value | Source of truth |
 |---|---|---|
-| `filen` version | `FILEN_VERSION="0.2.9"` | `bin/setup` |
+| `filen` version | `FILEN_VERSION="0.3.1"` | `bin/setup` |
 | `filen` source repo | `FILEN_SOURCE_REPO="FilenCloudDienste/filen-rs"` | `bin/setup` (read only by the upstream-pin check) |
-| rclone version | `RCLONE_VERSION="1.74.2"` | `bin/setup` |
+| rclone version | `RCLONE_VERSION="1.74.4"` | `bin/setup` |
 | rclone checksums | `RCLONE_CHECKSUM_LINUX_AMD64` / `_ARM64` | `bin/setup` |
 | `filen` checksums | `FILEN_CHECKSUM_{X86_64,AARCH64}_{GNU,MUSL}` | `bin/setup` (from the release asset `digest`) |
 
@@ -39,8 +42,9 @@ update them in the same change.
 
 1. **Find the release.** On
    `github.com/FilenCloudDienste/filen-cli-releases/releases`, pick the target
-   tag. **Do not rely on `/releases/latest`** — a pre-release is not "latest".
-   Read the release notes for the fix or feature you need.
+   tag. Read the release notes for the fix or feature you need. If upstream
+   marks a release as a pre-release, fetch the tag directly rather than relying
+   on `/releases/latest`.
 2. **Confirm the assets.** They are `filen-cli-<version>-<arch>-unknown-linux-<libc>`
    for x86_64/aarch64 × gnu/musl. A missing asset for a supported arch blocks
    the bump.
@@ -72,30 +76,38 @@ update them in the same change.
    tests/e2e/live.sh
    ```
    Confirm `~/Filen` mounts and a file round-trips. This is the check CI cannot
-   do and the only defence against a repeat of the 0.2.8 panic.
-8. **Commit** the `bin/setup` and docs changes together.
+   do.
+8. **Check the CLI contract.** 0.3.x changed `list-recents` from
+   `{"directories","files"}` to an array of item objects and moved the mount to
+   one `rclone rcd`. The helper accepts both `list-recents` shapes, but a future
+   major release may need parser changes; run `tests/e2e/live.sh` and confirm
+   the panel still shows recents and quota.
+9. **Commit** the `bin/setup` and docs changes together.
 
 ## Bumping rclone
 
 rclone's version and checksums are **embedded** in `bin/setup` (copied from
-filen-rs's own `rclone_installation.rs`), so a mismatch means the mount's rclone
-is re-downloaded or rejected — neither is fatal, but the pre-seed silently stops
+filen-rs's own `managed.rs`), so a mismatch means the mount's rclone is
+re-downloaded or rejected — neither is fatal, but the pre-seed silently stops
 working.
 
 The weekly upstream check does **not** compare against the newest rclone release:
 it reads the rclone version the pinned `filen` vendors
-(`FILEN_SOURCE_REPO` → `filen-rclone-wrapper/src/rclone_installation.rs` at tag
-`filen-cli@v$FILEN_VERSION`) and flags the pin only when it disagrees with that.
-A newer rclone release on its own is not actionable — rclone ships far more often
-than filen-rs, and the plugin only ever runs the vendored build.
+(`FILEN_SOURCE_REPO` → `filen-sdk-rs/src/rclone/binary/managed.rs` at tag
+`filen-cli@v$FILEN_VERSION`; older tags fall back to
+`filen-rclone-wrapper/src/rclone_installation.rs`) and flags the pin only when it
+disagrees with that. A newer rclone release on its own is not actionable —
+rclone ships far more often than filen-rs, and the plugin only ever runs the
+vendored build.
 
 1. Check which rclone version the target `filen` release pins
-   (`rclone_installation.rs` upstream). The plugin must pre-seed the **same**
-   version, or `filen` ignores the seed and downloads its own.
+   (`managed.rs` upstream; with `filen rclone-info` on the installed binary as a
+   cross-check). The plugin must pre-seed the **same** version, or `filen`
+   ignores the seed and downloads its own.
 2. Fetch the published `rclone-v<version>-linux-{amd64,arm64}.zip.sha256`.
 3. Update `RCLONE_VERSION`, `RCLONE_CHECKSUM_LINUX_AMD64`, and
    `RCLONE_CHECKSUM_LINUX_ARM64` in `bin/setup`.
-4. Repeat steps 5–8 from the `filen` bump.
+4. Repeat steps 5–9 from the `filen` bump.
 
 ## How `setup doctor` reports health
 
@@ -103,10 +115,10 @@ than filen-rs, and the plugin only ever runs the vendored build.
 unhealthy, so it can gate scripts:
 
 ```
-ok      filen 0.2.9 (installed)        # installed marker matches the pin
-stale   filen pinned 0.2.9, installed 0.2.8   # marker disagrees → run 'setup update'
+ok      filen 0.3.1 (installed)        # installed marker matches the pin
+stale   filen pinned 0.3.1, installed 0.2.9   # marker disagrees → run 'setup update'
 missing filen binary at …/bin/filen (run 'setup install')
-ok      rclone seed rclone-v1.74.2-linux-amd64
+ok      rclone seed rclone-v1.74.4-linux-amd64
 missing rclone seed …                  # pre-seed absent → mount re-downloads
 ok      unit omarchy-filen-mount.service
 missing unit … (run 'setup install')
@@ -115,12 +127,15 @@ mount   omarchy-filen-mount.service: active
 doctor: healthy                        # or 'doctor: unhealthy' (exit 1)
 ```
 
-A `stale` line is exactly the 0.2.8-panic case: the installed binary is older
-than the pin. `bin/setup update` fixes it. `setup doctor` is the first command
-to run after any bump and the acceptance check for this runbook.
+A `stale` line means the installed binary is older than the pin.
+`bin/setup update` fixes it. `setup doctor` is the first command to run after
+any bump and the acceptance check for this runbook.
 
 ## Rolling back
 
 If a new pin misbehaves, revert `FILEN_VERSION` (and the docs) to the last known
 good value, run `bin/setup update`, confirm `doctor: healthy`, and re-run the
 live smoke mount. Record why in the changelog and link the upstream report.
+Do not roll back below 0.3.0 on a multi-user machine: 0.2.x has the
+rclone-argv exposure described in
+[upstream-filen-rs-rclone-argv-secrets.md](upstream-filen-rs-rclone-argv-secrets.md).

@@ -107,12 +107,12 @@ ticket before starting non-trivial work, and update its status as it moves.
 ## Pin bumps
 
 The plugin pins the `filen` CLI and rclone it downloads. Do **not** hand-edit
-`FILEN_VERSION` or `RCLONE_VERSION` in `bin/setup` on a hunch: the `filen` pin is
-currently a pre-release chosen to dodge a mount panic (0.2.8), and the rclone
-version and checksums must match what the pinned `filen` expects. Follow
-[docs/pin-maintenance.md](docs/pin-maintenance.md) end to end, including the
-docs mirrors it links and the live smoke mount. Update the mirrored values in
-the same change.
+`FILEN_VERSION` or `RCLONE_VERSION` in `bin/setup` on a hunch: the rclone
+version and checksums must match what the pinned `filen` expects, and 0.3.x
+changed both the rclone layout (`<config-dir>/rclone/`) and the `list-recents`
+JSON shape. Follow [docs/pin-maintenance.md](docs/pin-maintenance.md) end to
+end, including the docs mirrors it links, the automated suites, and the live
+smoke mount. Update the mirrored values in the same change.
 
 ## Commit and PR conventions
 

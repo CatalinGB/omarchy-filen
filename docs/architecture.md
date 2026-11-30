@@ -30,7 +30,7 @@ flowchart TB
 
     subgraph Runtime["Runtime dir $XDG_RUNTIME_DIR/filen (tmpfs)"]
         Fragment["API fragment<br/>api-status.json"]
-        RcloneConf["rclone.conf"]
+        Htpasswd["RC htpasswd<br/>(SHA-1, 0600)"]
         Cache["VFS cache"]
     end
 
@@ -56,10 +56,14 @@ flowchart TB
 
     MountUnit -->|execs setup mount-run, then filen mount| Cli
     MountUnit -->|creates| FuseMount
-    MountUnit -->|writes| RcloneConf
-    MountUnit -->|writes| Cache
+    Cli -->|writes| Htpasswd
+    Cli -->|writes| Cache
     Cli <-->|encrypted transport| Cloud
 ```
+
+`filen` 0.3.x keeps the rclone account configuration in memory: no
+`rclone.conf` is written. The only rclone state in the tmpfs is the VFS cache
+and a mode-0600 htpasswd file holding a SHA-1 of the random RC password.
 
 ## Provisioning and authentication
 

@@ -1,5 +1,9 @@
 # Keep `RuntimeDirectory` out of the mount unit; accept the tmpfs workaround
 
+> **Historical note (0.3.x):** the guarantee below still holds, but the file in
+> question is now the VFS cache, logs, and the 0600 RC htpasswd — not
+> `rclone.conf`, which 0.3.x keeps in memory.
+
 On systemd 261 a **user** unit that sets both `RuntimeDirectory=filen` and
 `LoadCredentialEncrypted=filen-auth` fails credential setup at start with
 `Failed to set up credentials: File exists`, and the unit never reaches
