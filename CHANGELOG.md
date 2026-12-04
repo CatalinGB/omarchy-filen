@@ -8,6 +8,16 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-04
+
+### Security
+
+- `setup provision` now removes the temporary login that the CLI's “Keep me
+  logged in?” prompt may store in the system keyring. `filen` 0.3.x scopes that
+  entry to the throwaway `--config-dir`; without cleanup a plaintext keyring
+  copy survived after the encrypted systemd credential was stored. The entry is
+  deleted with `filen logout --yes` after the auth config has been encrypted.
+
 ## [0.2.6] - 2026-12-04
 
 ### Changed
