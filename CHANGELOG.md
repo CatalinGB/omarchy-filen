@@ -8,6 +8,22 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-04
+
+### Changed
+
+- Qualified the remaining `Color.*` references in `BarWidget.qml`, `Panel.qml`
+  and `SettingsWindow.qml` as `Commons.Color.*`, so Qt 6.12/Omarchy 4.5+ cannot
+  shadow them with its own `QtQuick.Color` type. This clears the marketplace's
+  informational `qt612-unqualified-color` compatibility warning.
+
+### Fixed
+
+- The rclone pre-seed now unpacks the downloaded zip with `bsdtar` after the
+  pinned SHA-256 check instead of passing it to Python. The marketplace static
+  baseline reads the old path as download-and-execute (`curl-pipe-shell`); this
+  keeps the same checksum-bound result without that pattern.
+
 ## [0.2.5] - 2026-11-30
 
 ### Changed
