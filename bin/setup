@@ -587,14 +587,14 @@ install_filen() {
 # ---------------------------------------------------------------- rclone
 
 seed_rclone() {
-  local target checksum url tmpdir actual
+  local target checksum url tmpdir actual extract_tmp
   target="$(rclone_target)"
   if [[ -x "${RCLONE_DIR}/${target}" ]]; then
     say "rclone ${RCLONE_VERSION} already pre-seeded (skipping download)."
     return 0
   fi
-  if ! have curl || ! have python3; then
-    warn "curl/python3 missing; skipping rclone pre-seed (the mount will fetch it)"
+  if ! have curl || ! have bsdtar; then
+    warn "curl/bsdtar missing; skipping rclone pre-seed (the mount will fetch it)"
     return 0
   fi
   checksum="$(rclone_checksum)"
@@ -613,13 +613,18 @@ seed_rclone() {
     rm -rf "$tmpdir"
     return 0
   fi
-  python3 - "${tmpdir}/${target}.zip" "${target}/rclone" "${RCLONE_DIR}/${target}" <<'PY'
-import os, shutil, sys, zipfile
-zip_path, member, dest = sys.argv[1], sys.argv[2], sys.argv[3]
-with zipfile.ZipFile(zip_path) as archive, archive.open(member) as src, open(dest, "wb") as out:
-    shutil.copyfileobj(src, out)
-os.chmod(dest, 0o755)
-PY
+  # Unpack the already-verified zip without handing it to an interpreter.
+  # This keeps the install reviewable as "download, verify, extract" rather
+  # than a download-and-execute pattern.
+  extract_tmp="$(mktemp "${RCLONE_DIR}/.${target}.XXXXXX")"
+  if ! bsdtar -xOf "${tmpdir}/${target}.zip" "${target}/rclone" > "$extract_tmp"; then
+    warn "could not unpack rclone; skipping pre-seed"
+    rm -f "$extract_tmp"
+    rm -rf "$tmpdir"
+    return 0
+  fi
+  chmod 0755 "$extract_tmp"
+  mv "$extract_tmp" "${RCLONE_DIR}/${target}"
   rm -rf "$tmpdir"
   say "Pre-seeded rclone at ${RCLONE_DIR}/${target}."
 }

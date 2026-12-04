@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -26,15 +27,15 @@ BarWidget {
   readonly property string state: filen ? filen.state : ""
   readonly property bool showLabel: filen ? filen.showLabel === true : false
 
-  readonly property color defaultForeground: bar ? bar.foreground : Color.foreground
+  readonly property color defaultForeground: bar ? bar.foreground : Commons.Color.foreground
 
   // One icon stands for the whole plugin, so it shows the worst state rather
   // than the most common one. Anything merely off stays dim instead of
   // shouting.
   readonly property color iconColor: {
     var tone = Model.stateTone(state)
-    if (tone === "urgent") return Color.urgent
-    if (tone === "accent") return Color.accent
+    if (tone === "urgent") return Commons.Color.urgent
+    if (tone === "accent") return Commons.Color.accent
     return defaultForeground
   }
 

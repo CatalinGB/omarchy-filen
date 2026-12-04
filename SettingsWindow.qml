@@ -5,6 +5,7 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // The plugin's full configuration surface: a separate dialogue shown over a
@@ -37,8 +38,8 @@ Item {
   function show() { openedOn = focusedScreen(); window.visible = true }
   function hide() { window.visible = false }
 
-  readonly property color foreground: Color.foreground
-  readonly property color background: Qt.rgba(Color.popups.background.r, Color.popups.background.g, Color.popups.background.b, 1)
+  readonly property color foreground: Commons.Color.foreground
+  readonly property color background: Qt.rgba(Commons.Color.popups.background.r, Commons.Color.popups.background.g, Commons.Color.popups.background.b, 1)
   readonly property string fontFamily: Style.font.family
   readonly property color hairline: Util.alpha(foreground, 0.16)
 
@@ -308,7 +309,7 @@ Item {
       text: settingTextRow.value
       horizontalAlignment: Text.AlignRight
       foreground: root.foreground
-      accent: Color.accent
+      accent: Commons.Color.accent
       onEditingFinished: {
         var next = String(text).trim()
         if (next === "" || next === settingTextRow.value) {

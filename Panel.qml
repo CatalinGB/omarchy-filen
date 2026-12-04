@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -32,8 +33,8 @@ Panel {
   // the popout coordinator compares against has to be the widget.
   readonly property var barIdentity: hostWidget || root
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
@@ -104,7 +105,7 @@ Panel {
   readonly property color stateColor: {
     var tone = Model.stateTone(state)
     if (tone === "urgent") return root.urgent
-    if (tone === "accent") return Color.accent
+    if (tone === "accent") return Commons.Color.accent
     return root.foreground
   }
 
@@ -1009,7 +1010,7 @@ Panel {
       text: settingTextRow.value
       horizontalAlignment: Text.AlignRight
       foreground: root.foreground
-      accent: Color.accent
+      accent: Commons.Color.accent
       onActiveFocusChanged: root.settingsEditing = activeFocus
       onEditingFinished: {
         var next = String(text).trim()
