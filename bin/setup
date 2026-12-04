@@ -817,6 +817,11 @@ cmd_provision() {
   mv -f "$staged" "$CREDENTIAL"
   shred -u "$plaintext" 2>/dev/null || rm -f "$plaintext"
   plaintext=""
+  # filen 0.3.x's "Keep me logged in?" defaults to yes and scopes the keyring
+  # entry to this temporary --config-dir. Remove that entry now that the real
+  # credential is encrypted, so no plaintext keyring copy outlives provisioning.
+  ( cd "$config" && "$FILEN_BIN" --skip-update --config-dir "$config" --yes logout ) \
+    >/dev/null 2>&1 || warn "could not remove the temporary CLI login from the keyring"
   trap - EXIT
   rm -rf "$tmp"
   say "Stored the encrypted credential at ${CREDENTIAL}."

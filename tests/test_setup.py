@@ -65,6 +65,9 @@ case "$*" in
     mkdir -p "$config"
     printf '%s\\n' "${FAKE_PLAINTEXT:-secret}" > "$config/filen-cli-auth-config.txt"
     exit 0 ;;
+  *logout)
+    [[ -z "${FAKE_LOGOUT_MARKER:-}" ]] || : > "$FAKE_LOGOUT_MARKER"
+    exit 0 ;;
 esac
 exit 0
 """
@@ -820,6 +823,7 @@ class SetupTest(unittest.TestCase):
         write_exec(self.h.filen_bin, FAKE_PROVISION_FILEN)
         self.h.env["FAKE_PLAINTEXT"] = "secret-one"
         self.h.env["FAKE_MOUNTPOINT_RC"] = "0"
+        self.h.env["FAKE_LOGOUT_MARKER"] = str(self.h.tmp / "logout-called")
 
         rc, out = self.h.run_tty("provision")
 
@@ -827,6 +831,10 @@ class SetupTest(unittest.TestCase):
         self.assertTrue(self.h.credential.exists())
         self.assertIn("secret-one", self.h.credential.read_text(encoding="utf-8"))
         self.assertIn("Mounted:", out)
+        self.assertTrue(
+            (self.h.tmp / "logout-called").exists(),
+            "provisioning clears the temporary CLI keyring login",
+        )
 
     def test_provision_rerun_replaces_credential(self):
         self.h.seed_binaries()

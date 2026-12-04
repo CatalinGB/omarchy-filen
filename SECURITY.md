@@ -80,7 +80,9 @@ rest and plaintext in RAM while mounted.
 
 - **Provision (once):** `filen export-auth-config` (interactive email/password/
   2FA) → `systemd-creds encrypt --user --name=filen-auth` → `shred` the
-  plaintext. The blob lands in `~/.config/credstore.encrypted/`.
+  plaintext. The blob lands in `~/.config/credstore.encrypted/`. The temporary
+  CLI keyring login (0.3.x scopes it to the throwaway config dir) is removed
+  with `filen logout --yes` before that directory is deleted.
 - **Use:** each unit decrypts the blob into its RAM credentials dir at start;
   the mount unit holds it for the session, the status timer only for its brief
   run.
