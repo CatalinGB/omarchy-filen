@@ -8,6 +8,14 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Security
+
+- Cleanup no longer detaches a mount from an unverified pre-0.2.12 record.
+  State written before the mount-ID/PID proof has no identity this release can
+  trust, so it is discarded and any mount at the recorded target is left alone.
+  A stale mount from 0.2.11 therefore needs a manual unmount. New records still
+  require the exact mount ID and device before cleanup detaches anything.
+
 ## [0.2.12] - 2026-12-05
 
 ### Security

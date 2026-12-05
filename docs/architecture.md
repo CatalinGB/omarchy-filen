@@ -74,7 +74,8 @@ mount only when its mount ID is new, it is present in that process's mount
 namespace, and a descendant of that process serves the exact `/dev/fuse`
 connection. The stop hook, `cleanup-stale` and `uninstall` detach only when the
 recorded mount ID and device still match, so a changed settings path or a
-foreign mount is left alone. `provision` and `uninstall` share a per-user
+foreign mount is left alone. Pre-0.2.12 records carry no such identity and are
+discarded without detaching. `provision` and `uninstall` share a per-user
 `flock` around the fixed provisioning directory.
 
 ## Provisioning and authentication

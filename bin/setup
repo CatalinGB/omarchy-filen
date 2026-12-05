@@ -959,20 +959,21 @@ pid_tree_serves_mount() {
 }
 
 # Whether the mount at TARGET is still the exact instance whose kernel device
-# is DEVICE and (for v2 state) whose mount ID is MOUNT_ID. Empty MOUNT_ID is
-# the v1 upgrade path, which has to fall back to device identity.
+# is DEVICE and whose mount ID is MOUNT_ID. Both are required: without the
+# mount ID there is no proof that this is the recorded instance rather than a
+# different rclone mount that happened to reuse the device.
 mount_identity_matches() {
-  local target="$1" device="$2" mount_id="${3:-}"
+  local target="$1" device="$2" mount_id="$3"
   local line got_id fstype source majmin
-  [[ -n "$target" && -n "$device" ]] || return 1
+  [[ -n "$target" && -n "$device" && -n "$mount_id" ]] || return 1
   have findmnt || return 1
   line="$(findmnt -rn -T "$target" -o ID,FSTYPE,SOURCE,MAJ:MIN 2>/dev/null | head -n1)"
   [[ -n "$line" ]] || return 1
   read -r got_id fstype source majmin <<< "$line"
+  [[ "$got_id" == "$mount_id" ]] || return 1
   [[ "$fstype" == "fuse.rclone" ]] || return 1
   [[ "$source" == "Filen" || "$source" == "FilenRO" ]] || return 1
-  [[ "$majmin" == "$device" ]] || return 1
-  [[ -z "$mount_id" || "$got_id" == "$mount_id" ]]
+  [[ "$majmin" == "$device" ]]
 }
 
 # Detach the mount recorded by mount-run, if and only if the mount at the
@@ -984,8 +985,17 @@ detach_recorded_mount() {
     rm -f "$MOUNT_STATE"
     return 0
   }
-  # Version 1 state predates the PID/mount-ID proof. It is still safe to detach
-  # because the target, fstype, source and kernel device must all match.
+  # Version 1 state was written without the PID/mount-ID proof. It cannot be
+  # verified, so discard it and leave whatever is at the target alone. This is
+  # the safe upgrade path: a stale 0.2.11 mount needs a manual unmount rather
+  # than letting an unverified record detach a mount this plugin did not create.
+  if [[ "$MOUNT_STATE_VERSION" == "1" ]]; then
+    if mountpoint -q "$MOUNT_STATE_TARGET" 2>/dev/null; then
+      warn "discarding unverified 0.2.11 mount state for ${MOUNT_STATE_TARGET}; leaving the mount alone"
+    fi
+    rm -f "$MOUNT_STATE"
+    return 0
+  fi
   if [[ -n "$MOUNT_STATE_DEVICE" ]] &&
     mount_identity_matches "$MOUNT_STATE_TARGET" "$MOUNT_STATE_DEVICE" "$MOUNT_STATE_MOUNT_ID"; then
     if have fusermount3; then fusermount3 -uz "$MOUNT_STATE_TARGET" 2>/dev/null || true; fi

@@ -654,11 +654,15 @@ class SetupTest(unittest.TestCase):
         self.assertFalse(log.exists(), "a different mount instance must not be detached")
         self.assertFalse(state.exists())
 
-        # Version 1 state only has a device; it still detaches on an exact match
-        # so upgrading from 0.2.x can clean up its own stale mount.
+        # Version 1 state has no verified mount identity, so it is discarded
+        # without detaching even when its device matches.
+        self.h.env["FAKE_MOUNTPOINT_RC"] = "0"
         state.write_text(f"{target}\ninstance-legacy\n0:132\n", encoding="utf-8")
-        self.assertEqual(self.h.run("cleanup").returncode, 0)
-        self.assertIn(f"-uz {target}", log.read_text(encoding="utf-8"))
+        result = self.h.run("cleanup")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(log.exists(), "unverified legacy state must not detach")
+        self.assertIn("unverified 0.2.11 mount state", result.stderr)
+        self.assertFalse(state.exists())
 
     # -------------------------------------------------------------- settings
 
