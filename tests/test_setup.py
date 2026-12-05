@@ -422,8 +422,13 @@ class SetupTest(unittest.TestCase):
         setup_text = SETUP.read_text(encoding="utf-8")
         self.assertIn("unmount_own_mount", setup_text)
         self.assertIn('[[ "$fstype" == "fuse.rclone" ]]', setup_text)
-        # No bare lazy unmount of the configured path remains.
-        self.assertNotRegex(setup_text, r"have fusermount3 && fusermount3 -uz")
+        # Every unmount goes through the ownership guard: the only lazy
+        # unmount left in the script is the one inside that guard itself.
+        unmounts = [line for line in setup_text.splitlines() if "fusermount3 -uz" in line]
+        self.assertEqual(len(unmounts), 1, unmounts)
+        self.assertIn('fusermount3 -uz "$path"', unmounts[0])
+        # Each of the three call sites uses the guard rather than a raw unmount.
+        self.assertEqual(setup_text.count("unmount_own_mount \""), 3)
 
     # -------------------------------------------------------------- settings
 

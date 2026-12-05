@@ -755,10 +755,11 @@ cmd_mount_run() {
     return 0
   fi
   # A crash can leave the FUSE transport dead while the kernel still records a
-  # mount; clear that before mounting. A live mount is skipped (mountpoint -q
-  # succeeds), so this never unmounts a healthy drive.
-  if ! mountpoint -q "$MOUNT_ROOT" 2>/dev/null; then
-    if have fusermount3; then fusermount3 -uz "$MOUNT_ROOT" 2>/dev/null || true; fi
+  # mount; clear that before mounting. Only the plugin's own rclone mount is
+  # detached: a dead mount left by another application at this path is left
+  # alone and reported, and filen then refuses the busy mount point.
+  if ! unmount_own_mount "$MOUNT_ROOT" && mountpoint -q "$MOUNT_ROOT" 2>/dev/null; then
+    warn "another mount is active at ${MOUNT_ROOT}; filen will refuse this mount point"
   fi
   # 0.3.x refuses a missing mount point, and uninstall removes the folder when
   # it is empty. Create it before exec so the next mount after a reinstall works.
