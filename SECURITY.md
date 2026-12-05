@@ -83,7 +83,9 @@ rest and plaintext in RAM while mounted.
   plaintext. The blob lands in `~/.config/credstore.encrypted/`. The temporary
   CLI keyring login (0.3.x scopes it to the throwaway config dir) is removed
   with `filen logout --yes` on every exit path, including a failed sign-in or
-  encryption.
+  encryption. If that removal fails, provisioning fails, keeps the fixed
+  retry directory and prints the exact logout command; the next provision
+  retries it before prompting for a new login.
 - **Use:** each unit decrypts the blob into its RAM credentials dir at start;
   the mount unit holds it for the session, the status timer only for its brief
   run.

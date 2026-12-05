@@ -9,9 +9,9 @@ API. CI covers the two automated layers.
 
 | Check | Command | Result |
 |---|---|---|
-| Python tests (unit + integration) | `python3 -m unittest discover -s tests` | **142 tests, OK** |
-| Model/presentation assertions | `node tests/model.test.js` | **57 assertions, OK** |
-| Hermetic integration suite | `python3 -m unittest discover -s tests/integration` | **29 tests, OK** |
+| Python tests (unit + integration) | `python3 -m unittest discover -s tests` | **149 tests, OK** |
+| Model/presentation assertions | `node tests/model.test.js` | **74 assertions, OK** |
+| Hermetic integration suite | `python3 -m unittest discover -s tests/integration` | **31 tests, OK** |
 | Python coverage (`bin/status`) | `python3 -m coverage run -m unittest discover -s tests && python3 -m coverage report` | **93%** (reported in CI) |
 | Manifest valid | `omarchy plugin validate .` | exit 0 |
 | Helper emits the contract (no `filen`) | `./bin/status` | `{"ok":true,"installed":false,…}` exit 0 |

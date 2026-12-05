@@ -67,6 +67,7 @@ case "$*" in
     printf '%s\\n' "${FAKE_PLAINTEXT:-secret}" > "$config/filen-cli-auth-config.txt"
     exit 0 ;;
   *logout)
+    [[ -z "${FAKE_LOGOUT_FAILS:-}" ]] || exit 1
     [[ -z "${FAKE_LOGOUT_MARKER:-}" ]] || : > "$FAKE_LOGOUT_MARKER"
     exit 0 ;;
 esac
@@ -131,6 +132,10 @@ class Harness:
     @property
     def settings_file(self):
         return self.config / "omarchy-filen" / "settings.conf"
+
+    @property
+    def provision_dir(self):
+        return self.data_dir / "provision"
 
     def _install_fakes(self):
         write_exec(
@@ -418,17 +423,54 @@ class SetupTest(unittest.TestCase):
 
     def test_cleanup_only_detaches_the_plugins_own_mount(self):
         unit = self.h.run("render-unit", "filen-mount").stdout
+        self.assertIn("ExecStartPost=", unit)
+        self.assertIn("record-mount", unit)
         self.assertIn("ExecStopPost=", unit)
         setup_text = SETUP.read_text(encoding="utf-8")
-        self.assertIn("unmount_own_mount", setup_text)
-        self.assertIn('[[ "$fstype" == "fuse.rclone" ]]', setup_text)
-        # Every unmount goes through the ownership guard: the only lazy
-        # unmount left in the script is the one inside that guard itself.
+        self.assertIn("detach_recorded_mount", setup_text)
+        self.assertIn("mount_identity_matches", setup_text)
+        self.assertIn("MOUNT_STATE", setup_text)
+        # Every unmount goes through the recorded-identity guard: the only raw
+        # fusermount left is the one inside detach_recorded_mount.
         unmounts = [line for line in setup_text.splitlines() if "fusermount3 -uz" in line]
         self.assertEqual(len(unmounts), 1, unmounts)
-        self.assertIn('fusermount3 -uz "$path"', unmounts[0])
-        # Each of the three call sites uses the guard rather than a raw unmount.
-        self.assertEqual(setup_text.count("unmount_own_mount \""), 3)
+        self.assertIn('fusermount3 -uz "$MOUNT_STATE_TARGET"', unmounts[0])
+        self.assertEqual(setup_text.count("detach_recorded_mount"), 4)
+
+    def test_record_mount_and_cleanup_use_the_kernel_identity(self):
+        target = self.h.home / "Filen"
+        state = self.h.data_dir / "mount-state"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        write_exec(
+            self.h.fake_bin / "findmnt",
+            "#!/usr/bin/env bash\n"
+            'case "$*" in *"FSTYPE,SOURCE,MAJ:MIN"*) printf "fuse.rclone Filen 0:132\\n" ;; esac\n',
+        )
+        log = self.h.tmp / "fusermount.log"
+        write_exec(
+            self.h.fake_bin / "fusermount3",
+            '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$FUSERMOUNT_LOG"\n',
+        )
+        self.h.env["FUSERMOUNT_LOG"] = str(log)
+
+        state.write_text("{}\ninstance-1\n".format(target), encoding="utf-8")
+        self.assertEqual(self.h.run("record-mount").returncode, 0)
+        self.assertEqual(
+            state.read_text(encoding="utf-8").splitlines(),
+            [str(target), "instance-1", "0:132"],
+        )
+
+        self.assertEqual(self.h.run("cleanup").returncode, 0)
+        self.assertIn("-uz {}".format(target), log.read_text(encoding="utf-8"))
+        self.assertFalse(state.exists())
+
+        # A mount whose kernel device differs is not detached, even if the path
+        # and source happen to look identical.
+        state.write_text("{}\ninstance-2\n9:999\n".format(target), encoding="utf-8")
+        log.unlink()
+        self.assertEqual(self.h.run("cleanup").returncode, 0)
+        self.assertFalse(log.exists(), "a different mount instance must not be detached")
+        self.assertFalse(state.exists())
 
     # -------------------------------------------------------------- settings
 
@@ -687,6 +729,18 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(list(self.h.unit_dir.iterdir()), [])
         self.assertFalse(self.h.credential.exists())
 
+    def test_uninstall_refuses_to_drop_pending_keyring_retry(self):
+        self.h.seed_binaries()
+        write_exec(self.h.filen_bin, "#!/usr/bin/env bash\nexit 1\n")
+        (self.h.provision_dir / "config").mkdir(parents=True, exist_ok=True)
+
+        result = self.h.run("uninstall")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("temporary CLI keyring login is still pending", result.stderr)
+        self.assertTrue(self.h.provision_dir.exists(), "retry target is kept")
+        self.assertTrue(self.h.data_dir.exists(), "plugin data is kept")
+
     def test_uninstall_refuses_foreign_unit(self):
         self.h.unit_dir.mkdir(parents=True, exist_ok=True)
         foreign = self.h.unit_dir / "omarchy-filen-mount.service"
@@ -854,9 +908,6 @@ class SetupTest(unittest.TestCase):
         )
 
     def test_provision_failure_still_clears_temporary_keyring_login(self):
-        # The CLI may write a plaintext login into the keyring before it fails.
-        # Cleanup must run on the failure path too, not only after a successful
-        # encryption.
         self.h.seed_binaries()
         write_exec(self.h.filen_bin, FAKE_PROVISION_FILEN)
         self.h.env["FAKE_PLAINTEXT"] = "secret"
@@ -871,6 +922,31 @@ class SetupTest(unittest.TestCase):
             (self.h.tmp / "logout-called").exists(),
             "a failed provision still removes the temporary CLI keyring login",
         )
+
+    def test_provision_logout_failure_is_reported_and_retained_for_retry(self):
+        self.h.seed_binaries()
+        write_exec(self.h.filen_bin, FAKE_PROVISION_FILEN)
+        self.h.env["FAKE_PLAINTEXT"] = "secret-one"
+        self.h.env["FAKE_MOUNTPOINT_RC"] = "0"
+        self.h.env["FAKE_LOGOUT_FAILS"] = "1"
+
+        rc, out = self.h.run_tty("provision")
+
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(self.h.credential.exists())
+        self.assertTrue(self.h.provision_dir.exists())
+        # The encrypted credential is stored, but provisioning must not claim
+        # success while the keyring login remains. The fixed config dir is kept
+        # so the printed command and the next provision can retry the logout.
+        self.assertIn("could not remove the temporary CLI login", out)
+        self.assertIn("--config-dir", out)
+
+        del self.h.env["FAKE_LOGOUT_FAILS"]
+        self.h.env["FAKE_PLAINTEXT"] = "secret-two"
+        rc, out = self.h.run_tty("provision")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("secret-two", self.h.credential.read_text(encoding="utf-8"))
+        self.assertFalse(self.h.provision_dir.exists())
 
     def test_provision_rerun_replaces_credential(self):
         self.h.seed_binaries()
