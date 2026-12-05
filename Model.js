@@ -224,12 +224,36 @@ function fileUri(path) {
 // the drive, e.g. "/a/one.txt"), not a path on this machine. The local copy is
 // that path under the configured mount root, so joining the two is what makes a
 // click open the file that is actually mounted.
+//
+// The drive path is remote data: a crafted entry such as "../../etc" or a
+// Windows-style "C:/x" would otherwise resolve outside the mount and hand an
+// unrelated local location to the file manager. The result is therefore
+// contained to the mount root: the root must be a nonempty absolute path, the
+// drive path must be relative to the drive root, and no `..` segment or
+// backslash may escape it. Returns "" when the entry cannot be resolved safely.
 function localFilePath(mountRoot, drivePath) {
-  var root = String(mountRoot === null || mountRoot === undefined ? "" : mountRoot).replace(/\/+$/, "")
+  var root = String(mountRoot === null || mountRoot === undefined ? "" : mountRoot)
+  // The root must be a nonempty absolute path. "/" is accepted; every other
+  // root loses its trailing slash so the join does not double it.
+  if (root === "" || root.charAt(0) !== "/") return ""
+  if (root !== "/") root = root.replace(/\/+$/, "")
   var relative = String(drivePath === null || drivePath === undefined ? "" : drivePath)
-  if (relative === "") return root
-  if (root === "") return relative
-  return root + "/" + relative.replace(/^\/+/, "")
+  if (root === "" || root.charAt(0) !== "/") return ""
+  if (relative === "") return ""
+  // Backslashes and NUL never appear in a Filen name; a leading drive letter
+  // ("C:/x") is a Windows-absolute path, not a drive-relative one.
+  if (relative.indexOf("\\") !== -1 || relative.indexOf("\0") !== -1) return ""
+  if (/^[A-Za-z]:/.test(relative)) return ""
+  relative = relative.replace(/^\/+/, "")
+  if (relative === "") return ""
+  var parts = relative.split("/")
+  for (var i = 0; i < parts.length; i++) {
+    var segment = parts[i]
+    // "." is harmless but pointless; ".." and an empty segment (a "//") are the
+    // two ways a path can climb or blur its way out of the mount root.
+    if (segment === ".." || segment === "" || segment === ".") return ""
+  }
+  return root === "/" ? "/" + relative : root + "/" + relative
 }
 
 function formatRelativeTime(timestampSec, nowMs) {

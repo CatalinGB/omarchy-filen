@@ -552,6 +552,27 @@ filen_checksum() {
   esac
 }
 
+# A pinned release asset is ~36 MiB and the rclone zip ~28 MiB. The ceilings
+# are well above either, so a legit release never trips them, while a stalled
+# or hostile response cannot fill the disk before the checksum is checked.
+FILEN_MAX_BYTES=$((256 * 1024 * 1024))
+RCLONE_MAX_BYTES=$((128 * 1024 * 1024))
+
+# curl with a hard deadline and a byte ceiling. --max-filesize makes curl fail
+# with exit 63 once the transfer passes the ceiling, and the connect/total
+# timeouts keep a stalled server from parking the install forever.
+bounded_curl() {
+  local max_bytes="$1"; shift
+  curl -fSL --retry 3 --connect-timeout 15 --max-time 300 \
+    --max-filesize "$max_bytes" "$@"
+}
+
+file_size_within() {
+  local file="$1" max_bytes="$2" size
+  size="$(stat -c '%s' "$file" 2>/dev/null || echo -1)"
+  (( size >= 0 && size <= max_bytes ))
+}
+
 install_filen() {
   local version_file="${DATA_DIR}/filen.version"
   if [[ -x "$FILEN_BIN" ]] && [[ "$(cat "$version_file" 2>/dev/null || true)" == "$FILEN_VERSION" ]]; then
@@ -564,9 +585,13 @@ install_filen() {
   mkdir -p "$(dirname "$FILEN_BIN")"
   tmp="$(mktemp "${DATA_DIR}/.filen.XXXXXX")"
   say "Downloading ${asset} ..."
-  if ! curl -fSL --retry 3 -o "$tmp" "$url"; then
+  if ! bounded_curl "$FILEN_MAX_BYTES" -o "$tmp" "$url"; then
     rm -f "$tmp"
-    die "download failed: $url"
+    die "download failed or exceeded ${FILEN_MAX_BYTES} bytes: $url"
+  fi
+  if ! file_size_within "$tmp" "$FILEN_MAX_BYTES"; then
+    rm -f "$tmp"
+    die "downloaded asset is larger than ${FILEN_MAX_BYTES} bytes; refusing to install"
   fi
   digest="$(filen_checksum || true)"
   if [[ -z "$digest" ]]; then
@@ -602,8 +627,13 @@ seed_rclone() {
   mkdir -p "$RCLONE_DIR"
   tmpdir="$(mktemp -d)"
   say "Pre-seeding rclone ${RCLONE_VERSION} ..."
-  if ! curl -fSL --retry 3 -o "${tmpdir}/${target}.zip" "$url"; then
-    warn "could not download rclone; the mount will fetch it on first start"
+  if ! bounded_curl "$RCLONE_MAX_BYTES" -o "${tmpdir}/${target}.zip" "$url"; then
+    warn "could not download rclone (failed, stalled, or over ${RCLONE_MAX_BYTES} bytes); the mount will fetch it on first start"
+    rm -rf "$tmpdir"
+    return 0
+  fi
+  if ! file_size_within "${tmpdir}/${target}.zip" "$RCLONE_MAX_BYTES"; then
+    warn "rclone download is larger than ${RCLONE_MAX_BYTES} bytes; skipping pre-seed"
     rm -rf "$tmpdir"
     return 0
   fi
@@ -750,10 +780,44 @@ cmd_mount_run() {
     mount --cache-size "$CACHE_SIZE" "$MOUNT_ROOT"
 }
 
-# ExecStopPost hook: detach a stale FUSE mount after the unit stops. Idempotent.
+# Whether the mount at PATH is the one this plugin's filen/rclone process
+# created. rclone's FUSE mount is recorded in the kernel mount table with the
+# filesystem type `fuse.rclone` and the remote name `Filen` (or `FilenRO` for a
+# read-only mount) as its source. Anything else at that path, such as another
+# application's FUSE mount or a plain directory, is not ours to detach.
+mount_is_ours() {
+  local path="$1" line fstype source
+  [[ -n "$path" ]] || return 1
+  have findmnt || return 1
+  # findmnt -T reports the mount that contains PATH; a plain directory with
+  # nothing mounted on it yields the containing filesystem instead, which never
+  # matches the fstype/source pair below.
+  line="$(findmnt -rn -T "$path" -o FSTYPE,SOURCE 2>/dev/null | head -n1)"
+  [[ -n "$line" ]] || return 1
+  fstype="${line%% *}"
+  source="${line#* }"
+  [[ "$fstype" == "fuse.rclone" ]] || return 1
+  [[ "$source" == "Filen" || "$source" == "FilenRO" ]]
+}
+
+# Lazily detach the plugin's own mount at PATH, and only that mount. Returns
+# non-zero when something else is mounted there so the caller can say so.
+unmount_own_mount() {
+  local path="$1"
+  [[ -n "$path" ]] || return 0
+  have fusermount3 || return 0
+  mount_is_ours "$path" || return 1
+  fusermount3 -uz "$path" 2>/dev/null || true
+  return 0
+}
+
+# ExecStopPost hook: detach a stale FUSE mount after the unit stops. Idempotent,
+# and never touches a mount the plugin does not own.
 cmd_cleanup() {
   load_settings
-  have fusermount3 && fusermount3 -uz "$MOUNT_ROOT" 2>/dev/null || true
+  if ! unmount_own_mount "$MOUNT_ROOT"; then
+    say "cleanup: ${MOUNT_ROOT} is not a Filen mount; leaving it alone"
+  fi
   return 0
 }
 
@@ -791,9 +855,30 @@ cmd_provision() {
   config="${tmp}/config"
   plaintext=""
   mkdir -p "$config"
+  # Trap state is kept in script-level variables, not `local` ones: an EXIT
+  # trap runs in the top-level shell context, where function-locals no longer
+  # exist, so a `local` here would read as unbound under `set -u` and abort
+  # the cleanup itself.
+  PROVISION_TMP="$tmp"
+  PROVISION_CONFIG="$config"
+  PROVISION_PLAINTEXT=""
+  # 1 once the CLI has run with this config dir: its "Keep me logged in?"
+  # prompt may then have written a plaintext login into the keyring, scoped to
+  # this throwaway --config-dir.
+  PROVISION_LOGIN_MAY_EXIST=0
+  # Runs on every exit, including a failed export, a failed encryption and a
+  # failed logout, so the keyring login and the plaintext are removed however
+  # provisioning ends. The logout is attempted first because it needs the
+  # config dir that the next line deletes.
   cleanup_provision() {
-    if [[ -n "$plaintext" && -f "$plaintext" ]]; then shred -u "$plaintext" 2>/dev/null || true; fi
-    rm -rf "$tmp"
+    if (( PROVISION_LOGIN_MAY_EXIST )); then
+      ( cd "$PROVISION_CONFIG" && "$FILEN_BIN" --skip-update --config-dir "$PROVISION_CONFIG" --yes logout ) \
+        >/dev/null 2>&1 || warn "could not remove the temporary CLI login from the keyring"
+    fi
+    if [[ -n "$PROVISION_PLAINTEXT" && -f "$PROVISION_PLAINTEXT" ]]; then
+      shred -u "$PROVISION_PLAINTEXT" 2>/dev/null || rm -f "$PROVISION_PLAINTEXT"
+    fi
+    rm -rf "$PROVISION_TMP"
   }
   trap cleanup_provision EXIT
 
@@ -801,11 +886,13 @@ cmd_provision() {
   warn "stores your Filen credential as a systemd-encrypted blob instead."
   say "Sign in to Filen (email/password/2FA). A temporary auth config is written"
   say "to a private directory and shredded immediately after encryption."
+  PROVISION_LOGIN_MAY_EXIST=1
   ( cd "$tmp" && "$FILEN_BIN" --skip-update --config-dir "$config" export-auth-config )
 
-  plaintext="${config}/filen-cli-auth-config.txt"
-  [[ -f "$plaintext" ]] || plaintext="${tmp}/filen-cli-auth-config.txt"
-  [[ -f "$plaintext" ]] || die "export-auth-config did not produce a plaintext auth config"
+  PROVISION_PLAINTEXT="${config}/filen-cli-auth-config.txt"
+  [[ -f "$PROVISION_PLAINTEXT" ]] || PROVISION_PLAINTEXT="${tmp}/filen-cli-auth-config.txt"
+  [[ -f "$PROVISION_PLAINTEXT" ]] || die "export-auth-config did not produce a plaintext auth config"
+  plaintext="$PROVISION_PLAINTEXT"
 
   mkdir -p "$CRED_DIR"
   chmod 0700 "$CRED_DIR" 2>/dev/null || true
@@ -817,13 +904,11 @@ cmd_provision() {
   mv -f "$staged" "$CREDENTIAL"
   shred -u "$plaintext" 2>/dev/null || rm -f "$plaintext"
   plaintext=""
-  # filen 0.3.x's "Keep me logged in?" defaults to yes and scopes the keyring
-  # entry to this temporary --config-dir. Remove that entry now that the real
-  # credential is encrypted, so no plaintext keyring copy outlives provisioning.
-  ( cd "$config" && "$FILEN_BIN" --skip-update --config-dir "$config" --yes logout ) \
-    >/dev/null 2>&1 || warn "could not remove the temporary CLI login from the keyring"
+  PROVISION_PLAINTEXT=""
+  # The EXIT trap removes the temporary CLI keyring login (see cleanup_provision)
+  # and the throwaway directory, on success as on failure.
   trap - EXIT
-  rm -rf "$tmp"
+  cleanup_provision
   say "Stored the encrypted credential at ${CREDENTIAL}."
 
   if have systemctl; then
@@ -864,12 +949,13 @@ cmd_uninstall() {
   daemon_reload
 
   # Detach a stale FUSE mount left by a crash, then clear the runtime dir. Point
-  # at the real mount the user configured, not a default.
-  # Always lazily detach: a stopped/crashed mount can leave the FUSE transport
-  # dead while the kernel still holds the mount, which `mountpoint -q` cannot
-  # reliably report (it stats, which fails). A no-op when nothing is mounted.
+  # at the real mount the user configured, not a default. Only the plugin's own
+  # rclone mount is detached: if the mount folder was repurposed and now holds
+  # another application's mount, it is left in place and reported.
   if [[ -n "$mount_root" ]]; then
-    if have fusermount3; then fusermount3 -uz "$mount_root" 2>/dev/null || true; fi
+    if ! unmount_own_mount "$mount_root"; then
+      say "Left $mount_root alone: it is not a Filen mount."
+    fi
   fi
   rm -rf "${XDG_RUNTIME_DIR}/filen" 2>/dev/null || true
 

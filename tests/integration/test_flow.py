@@ -11,14 +11,16 @@ drives the real scripts inside a temporary HOME/XDG tree.
 
 import json
 import os
+import subprocess
 import tempfile
 import time
 import unittest
+from pathlib import Path
 
 try:  # discovered as part of the ``tests`` package (``-s tests``)
-    from .harness import Harness, MARKER, FILEN_VERSION
+    from .harness import FAKE_CURL_BODY, Harness, MARKER, FILEN_VERSION, SETUP
 except ImportError:  # discovered from inside ``tests/integration``
-    from harness import Harness, MARKER, FILEN_VERSION
+    from harness import FAKE_CURL_BODY, Harness, MARKER, FILEN_VERSION, SETUP
 
 
 PLUGIN_UNITS = {
@@ -83,6 +85,49 @@ class InstallFlowTest(_Base):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("checksum mismatch", result.stderr)
+        self.assertFalse(self.h.filen_bin.exists())
+
+    def test_downloads_carry_a_deadline_and_a_byte_ceiling(self):
+        self.h.seed_rclone()
+
+        result = self.h.run("install")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        curls = [line for line in self.h.calls() if line.startswith("curl ")]
+        self.assertTrue(curls, "install should have downloaded filen")
+        for line in curls:
+            self.assertIn("--connect-timeout 15", line)
+            self.assertIn("--max-time 300", line)
+            self.assertRegex(line, r"--max-filesize [0-9]+")
+
+    def test_oversized_download_is_refused_before_install(self):
+        # Drive the real size guard against a body larger than the ceiling it
+        # is given. A copy of the script with the ceiling lowered below the
+        # fake body keeps the real install path, curl and checksum in play.
+        self.h.seed_rclone()
+        setup_text = SETUP.read_text(encoding="utf-8")
+        body_size = len(FAKE_CURL_BODY)
+        lowered = setup_text.replace(
+            "FILEN_MAX_BYTES=$((256 * 1024 * 1024))",
+            "FILEN_MAX_BYTES={}".format(body_size - 1),
+        )
+        self.assertNotEqual(lowered, setup_text, "ceiling constant not found")
+        small_setup = self.h.tmp / "setup-small"
+        small_setup.write_text(lowered, encoding="utf-8")
+        small_setup.chmod(0o755)
+
+        result = subprocess.run(
+            [str(small_setup), "install"],
+            capture_output=True,
+            text=True,
+            env=self.h.env,
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+            cwd=str(self.h.tmp),
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("larger than", result.stderr)
         self.assertFalse(self.h.filen_bin.exists())
 
     def test_units_never_combine_runtime_directory_and_credential(self):

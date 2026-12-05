@@ -62,6 +62,7 @@ for arg in "$@"; do
 done
 case "$*" in
   *export-auth-config)
+    [[ -z "${FAKE_EXPORT_FAILS:-}" ]] || exit 1
     mkdir -p "$config"
     printf '%s\\n' "${FAKE_PLAINTEXT:-secret}" > "$config/filen-cli-auth-config.txt"
     exit 0 ;;
@@ -412,6 +413,17 @@ class SetupTest(unittest.TestCase):
         result = self.h.run("wait-mount", str(self.h.tmp / "mnt"), "30")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("did not come up", result.stderr)
+
+    # ------------------------------------------------------------ mount ownership
+
+    def test_cleanup_only_detaches_the_plugins_own_mount(self):
+        unit = self.h.run("render-unit", "filen-mount").stdout
+        self.assertIn("ExecStopPost=", unit)
+        setup_text = SETUP.read_text(encoding="utf-8")
+        self.assertIn("unmount_own_mount", setup_text)
+        self.assertIn('[[ "$fstype" == "fuse.rclone" ]]', setup_text)
+        # No bare lazy unmount of the configured path remains.
+        self.assertNotRegex(setup_text, r"have fusermount3 && fusermount3 -uz")
 
     # -------------------------------------------------------------- settings
 
@@ -834,6 +846,25 @@ class SetupTest(unittest.TestCase):
         self.assertTrue(
             (self.h.tmp / "logout-called").exists(),
             "provisioning clears the temporary CLI keyring login",
+        )
+
+    def test_provision_failure_still_clears_temporary_keyring_login(self):
+        # The CLI may write a plaintext login into the keyring before it fails.
+        # Cleanup must run on the failure path too, not only after a successful
+        # encryption.
+        self.h.seed_binaries()
+        write_exec(self.h.filen_bin, FAKE_PROVISION_FILEN)
+        self.h.env["FAKE_PLAINTEXT"] = "secret"
+        self.h.env["FAKE_EXPORT_FAILS"] = "1"
+        self.h.env["FAKE_LOGOUT_MARKER"] = str(self.h.tmp / "logout-called")
+
+        rc, out = self.h.run_tty("provision")
+
+        self.assertNotEqual(rc, 0)
+        self.assertFalse(self.h.credential.exists())
+        self.assertTrue(
+            (self.h.tmp / "logout-called").exists(),
+            "a failed provision still removes the temporary CLI keyring login",
         )
 
     def test_provision_rerun_replaces_credential(self):

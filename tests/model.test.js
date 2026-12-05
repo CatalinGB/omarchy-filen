@@ -134,11 +134,15 @@ assertEqual(
 )
 assertEqual(
   Model.localFilePath("/home/u/Filen", ""),
-  "/home/u/Filen", "localFilePath empty drive path"
+  "", "localFilePath empty drive path does not open the mount root itself"
 )
 assertEqual(
   Model.localFilePath("", "/a/one.txt"),
-  "/a/one.txt", "localFilePath empty mount root"
+  "", "localFilePath empty mount root is refused"
+)
+assertEqual(
+  Model.localFilePath("/home/u/Filen", "/a/My File.txt"),
+  "/home/u/Filen/a/My File.txt", "localFilePath keeps spaces in a name"
 )
 assertEqual(
   Model.fileUri(Model.localFilePath("/home/u/Filen", "/a/My File.txt")),
@@ -147,6 +151,39 @@ assertEqual(
 assertEqual(
   Model.localFilePath(null, undefined),
   "", "localFilePath nulls"
+)
+
+// Containment: a recent-file path is remote data and must never resolve
+// outside a nonempty mount root.
+var escapes = [
+  "../../etc/passwd",
+  "/../../etc/passwd",
+  "a/../../..",
+  "/a/b/../../../..",
+  "..",
+  "/..",
+  "a//b",
+  "/a//b",
+  "a/./b",
+  "/a/./b",
+  "C:/Windows",
+  "\\\\server\\share",
+  "/a\\..\\..\\etc",
+  "/etc/passwd\u0000.txt"
+]
+for (var e = 0; e < escapes.length; e++) {
+  assertEqual(
+    Model.localFilePath("/home/u/Filen", escapes[e]),
+    "", "localFilePath refuses escape: " + JSON.stringify(escapes[e])
+  )
+}
+assertEqual(
+  Model.localFilePath("home/u/Filen", "/a/one.txt"),
+  "", "localFilePath refuses a relative mount root"
+)
+assertEqual(
+  Model.localFilePath("/", "/a/one.txt"),
+  "/a/one.txt", "localFilePath accepts the filesystem root as the mount root"
 )
 
 assertEqual(typeof Model.filesVisible, "function", "filesVisible exported")

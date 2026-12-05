@@ -246,12 +246,16 @@ Panel {
   // Opens Nautilus at the file's parent; mirrors the cloud/dropbox reference.
   // `file.path` is the Filen-drive path from `list-recents`; resolve it under
   // the mount root so the click lands on the mounted copy, not the bare drive
-  // path (which is not a local path and would not exist).
+  // path (which is not a local path and would not exist). The resolver refuses
+  // anything that would land outside a nonempty mount root, and an entry it
+  // refuses is not opened at all.
   function openFile(file) {
     if (!file || !file.path) return
     var mountRoot = hasService ? String(filen.mountPath || "") : ""
+    var localPath = Model.localFilePath(mountRoot, file.path)
+    if (localPath === "") return
     close()
-    Quickshell.execDetached(["uwsm-app", "--", "nautilus", Model.fileUri(Model.localFilePath(mountRoot, file.path))])
+    Quickshell.execDetached(["uwsm-app", "--", "nautilus", Model.fileUri(localPath)])
   }
 
   // Interactive provisioning/installation must happen in a real terminal, so
