@@ -8,6 +8,26 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-05
+
+### Security
+
+- Provisioning removes the temporary CLI keyring login on **every** exit path,
+  including a failed sign-in, a failed encryption and a failed logout. Cleanup
+  now runs from the exit trap using script-level state, so a failed provision
+  can no longer leave a plaintext login in the keyring.
+- A recent-file click only opens a path that resolves inside a nonempty mount
+  root. Drive paths containing `..`, an empty segment, a backslash, a NUL or a
+  leading drive letter are refused, so a crafted recent-file entry cannot send
+  the file manager to unrelated local content.
+- The Filen and rclone downloads now have a connection timeout, a total
+  transfer deadline and a byte ceiling that is enforced before the checksum
+  is checked, so a stalled or oversized response cannot park setup or fill the
+  disk.
+- The mount is only detached when it is the plugin's own rclone mount. Cleanup
+  and uninstall verify the filesystem type and source first, so a failed start
+  or a changed mount folder cannot detach another application's mount.
+
 ## [0.2.7] - 2026-12-04
 
 ### Security
