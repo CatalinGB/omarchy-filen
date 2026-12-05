@@ -8,6 +8,15 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-05
+
+### Fixed
+
+- `record-mount` now waits briefly for `mount-run` to write the mount state
+  before concluding there is nothing to record. ExecStartPost can start a few
+  milliseconds first; in 0.2.10 that left the recorded device empty and made
+  cleanup correctly refuse to detach a stale mount instead of identifying it.
+
 ## [0.2.10] - 2026-12-05
 
 ### Security
