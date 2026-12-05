@@ -8,6 +8,8 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.2.13] - 2026-12-05
+
 ### Security
 
 - Cleanup no longer detaches a mount from an unverified pre-0.2.12 record.
