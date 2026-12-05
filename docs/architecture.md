@@ -65,6 +65,18 @@ flowchart TB
 `rclone.conf` is written. The only rclone state in the tmpfs is the VFS cache
 and a mode-0600 htpasswd file holding a SHA-1 of the random RC password.
 
+## Mount ownership
+
+`mount-run` refuses to start when the target is already a mount point. Before
+execing `filen`, it writes its PID, process start time and the covering mount ID
+to `~/.local/share/omarchy-filen/mount-state`. `record-mount` accepts the FUSE
+mount only when its mount ID is new, it is present in that process's mount
+namespace, and a descendant of that process serves the exact `/dev/fuse`
+connection. The stop hook, `cleanup-stale` and `uninstall` detach only when the
+recorded mount ID and device still match, so a changed settings path or a
+foreign mount is left alone. `provision` and `uninstall` share a per-user
+`flock` around the fixed provisioning directory.
+
 ## Provisioning and authentication
 
 Provisioning is one-time and interactive: the plaintext auth config exists only

@@ -64,8 +64,15 @@ API_FRAGMENT="${XDG_RUNTIME_DIR}/filen/api-status.json"
 MOUNT_STATE="${DATA_DIR}/mount-state"
 PROVISION_DIR="${DATA_DIR}/provision"
 PROVISION_CONFIG="${PROVISION_DIR}/config"
+PROVISION_LOCK="${XDG_RUNTIME_DIR}/omarchy-filen-provision.lock"
+PROVISION_LOCK_FD=""
+# Tests point this at a fixture tree; production always reads /proc.
+PROC_ROOT="${OMARCHY_FILEN_PROC_ROOT:-/proc}"
 
 RECENTS="${OMARCHY_FILEN_RECENTS:-15}"
+# How long record-mount waits for the FUSE mount to appear. The override keeps
+# failure-path tests fast without shortening the production wait.
+RECORD_MOUNT_TRIES="${OMARCHY_FILEN_RECORD_MOUNT_TRIES:-20}"
 
 RELOAD_NEEDED=0
 
@@ -223,10 +230,14 @@ LoadCredentialEncrypted=filen-auth
 # Note: do NOT add RuntimeDirectory here. On systemd 261 a unit with both
 # RuntimeDirectory and LoadCredentialEncrypted fails credential setup with
 # "File exists"; the wrapper creates %t/filen itself. See ADR 0005.
+# Clear a stale recorded mount before mount-run writes this run's state, so the
+# post-start hook can never read the previous run's identity.
+ExecStartPre=$setup_q cleanup-stale
 ExecStartPre=/usr/bin/mkdir -p %t/filen
 ExecStart=$setup_q mount-run --config-dir %t/filen --auth-config-path %d/filen-auth
-# Runs after filen has spawned and records the exact mount target and kernel
-# device identity for this attempt. It is a no-op when the mount never appears.
+# Runs after filen has spawned and records the exact mount target, mount ID and
+# kernel device identity created by this invocation. It is a no-op when the
+# mount never appears.
 ExecStartPost=$setup_q record-mount
 Restart=on-failure
 RestartSec=5
@@ -415,6 +426,8 @@ cmd_refresh_timer() {
 require_for_install() {
   have curl || die "curl is required to download the filen binary"
   have python3 || die "python3 is required (would be used for checksums/extraction)"
+  have findmnt || die "findmnt is required to identify the mount this unit created"
+  have flock || die "flock is required to serialize provisioning and uninstall"
   local version
   version="$(systemd_version)"
   if [[ -z "$version" || "$version" -lt 256 ]]; then
@@ -771,7 +784,23 @@ cmd_mount_run() {
   # 0.3.x refuses a missing mount point, and uninstall removes the folder when
   # it is empty. Create it before exec so the next mount after a reinstall works.
   mkdir -p "$MOUNT_ROOT"
-  write_mount_state "$MOUNT_ROOT" "$(date +%s%N)-$$"
+  have findmnt || die "mount-run: findmnt is required to verify the mount point"
+  # A pre-existing mount is never claimed by this invocation. If the target is
+  # still mounted after cleanup, filen cannot use it and cleanup must not later
+  # detach it.
+  if mountpoint -q "$MOUNT_ROOT" 2>/dev/null; then
+    warn "${MOUNT_ROOT} is already a mount point; refusing to claim or unmount it"
+    exit 1
+  fi
+  local base_id instance pid_start
+  base_id="$(covering_mount_id "$MOUNT_ROOT")"
+  [[ -n "$base_id" ]] ||
+    die "mount-run: cannot identify the filesystem covering ${MOUNT_ROOT}"
+  pid_start="$(proc_starttime $$ || true)"
+  [[ -n "$pid_start" ]] ||
+    die "mount-run: cannot read the service process start time"
+  instance="$(date +%s%N)-$$"
+  write_mount_state "$MOUNT_ROOT" "$instance" "$$" "$pid_start" "$base_id" "" ""
   # filen-rs looks for its managed rclone at
   #   <config-dir>/rclone/<rclone-name>
   # so pre-seed that exact path from our persistent copy. Without it, filen
@@ -789,45 +818,161 @@ cmd_mount_run() {
     mount --cache-size "$CACHE_SIZE" "$MOUNT_ROOT"
 }
 
-# The mount state recorded by mount-run and completed by record-mount. The
-# third line is the kernel major:minor of the FUSE mount, which identifies the
-# exact mount instance even if another rclone mount with the same source later
-# appears at the same target.
+# The mount state is written by mount-run before it execs filen and completed
+# by record-mount with the mount ID and kernel device of the exact FUSE mount
+# this invocation created. Version 1 (target/instance/device) is still accepted
+# for upgrades; it is matched by device, fstype and source as before.
 read_mount_state() {
+  local line key value
+  local -a lines=()
+  MOUNT_STATE_VERSION=0
   MOUNT_STATE_TARGET=""
   MOUNT_STATE_INSTANCE=""
+  MOUNT_STATE_PID=""
+  MOUNT_STATE_PID_START=""
+  MOUNT_STATE_BASE_ID=""
+  MOUNT_STATE_MOUNT_ID=""
   MOUNT_STATE_DEVICE=""
   [[ -f "$MOUNT_STATE" ]] || return 1
-  {
-    IFS= read -r MOUNT_STATE_TARGET || true
-    IFS= read -r MOUNT_STATE_INSTANCE || true
-    IFS= read -r MOUNT_STATE_DEVICE || true
-  } < "$MOUNT_STATE"
+  mapfile -t lines < "$MOUNT_STATE" || return 1
+  (( ${#lines[@]} > 0 )) || return 1
+  if [[ "${lines[0]}" == "version=2" ]]; then
+    MOUNT_STATE_VERSION=2
+    for line in "${lines[@]:1}"; do
+      key="${line%%=*}"
+      value="${line#*=}"
+      case "$key" in
+        target)    MOUNT_STATE_TARGET="$value" ;;
+        instance)  MOUNT_STATE_INSTANCE="$value" ;;
+        pid)       MOUNT_STATE_PID="$value" ;;
+        pid_start) MOUNT_STATE_PID_START="$value" ;;
+        base_id)   MOUNT_STATE_BASE_ID="$value" ;;
+        mount_id)  MOUNT_STATE_MOUNT_ID="$value" ;;
+        device)    MOUNT_STATE_DEVICE="$value" ;;
+      esac
+    done
+  else
+    # 0.2.x wrote three positional lines: target, instance, device.
+    MOUNT_STATE_VERSION=1
+    MOUNT_STATE_TARGET="${lines[0]}"
+    MOUNT_STATE_INSTANCE="${lines[1]:-}"
+    MOUNT_STATE_DEVICE="${lines[2]:-}"
+  fi
   [[ -n "$MOUNT_STATE_TARGET" ]]
 }
 
+# Args: target instance pid pid_start base_mount_id mount_id device. An empty
+# mount_id/device means the FUSE mount has not been observed yet.
 write_mount_state() {
-  local target="$1" instance="$2" device="${3:-}" tmp
+  local target="$1" instance="$2" pid="$3" pid_start="$4" base_id="$5"
+  local mount_id="$6" device="$7" tmp
   mkdir -p "$(dirname "$MOUNT_STATE")"
   tmp="$(mktemp "${MOUNT_STATE}.XXXXXX")"
-  printf '%s\n%s\n%s\n' "$target" "$instance" "$device" > "$tmp"
+  {
+    printf 'version=2\n'
+    printf 'target=%s\n' "$target"
+    printf 'instance=%s\n' "$instance"
+    printf 'pid=%s\n' "$pid"
+    printf 'pid_start=%s\n' "$pid_start"
+    printf 'base_id=%s\n' "$base_id"
+    printf 'mount_id=%s\n' "$mount_id"
+    printf 'device=%s\n' "$device"
+  } > "$tmp"
   chmod 0600 "$tmp"
   mv -f "$tmp" "$MOUNT_STATE"
 }
 
+# The mount ID of the filesystem currently covering PATH. mount-run records
+# this before exec; a mount created after that has a different ID.
+covering_mount_id() {
+  findmnt -rn -T "$1" -o ID 2>/dev/null | head -n1
+}
+
+# The process start time from /proc/PID/stat (field 22), recorded with the PID
+# so a recycled PID can never be mistaken for the service process.
+proc_starttime() {
+  local pid="$1" stat_file="${PROC_ROOT}/${1}/stat"
+  [[ -n "$pid" && -r "$stat_file" ]] || return 1
+  awk '{ sub(/^.*\) /, ""); print $20; exit }' "$stat_file" 2>/dev/null
+}
+
+pid_matches_start() {
+  local pid="$1" start="$2" actual
+  [[ -n "$pid" && -n "$start" ]] || return 1
+  actual="$(proc_starttime "$pid" || true)"
+  [[ -n "$actual" && "$actual" == "$start" ]]
+}
+
+# Whether MOUNT_ID + DEVICE appear in the mount namespace of PID. mount-run
+# wrote its PID before exec; after exec that PID is the service process.
+pid_has_mount() {
+  local pid="$1" mount_id="$2" device="$3"
+  [[ -n "$pid" && -n "$mount_id" && -n "$device" ]] || return 1
+  [[ -r "${PROC_ROOT}/${pid}/mountinfo" ]] || return 1
+  awk -v id="$mount_id" -v d="$device" \
+    '$1 == id && $3 == d { found = 1 } END { exit !found }' \
+    "${PROC_ROOT}/${pid}/mountinfo" 2>/dev/null
+}
+
+# Whether PID itself holds the /dev/fuse fd whose connection is MINOR.
+pid_serves_mount() {
+  local pid="$1" minor="$2" fd fdinfo
+  [[ -n "$pid" && -n "$minor" ]] || return 1
+  for fd in "${PROC_ROOT}/${pid}"/fd/*; do
+    [[ -e "$fd" || -L "$fd" ]] || continue
+    [[ "$(readlink "$fd" 2>/dev/null)" == "/dev/fuse" ]] || continue
+    fdinfo="${PROC_ROOT}/${pid}/fdinfo/${fd##*/}"
+    [[ -r "$fdinfo" ]] || continue
+    awk -v want="$minor" \
+      '$1 == "fuse_connection:" && $2 == want { ok = 1 } END { exit !ok }' \
+      "$fdinfo" 2>/dev/null && return 0
+  done
+  return 1
+}
+
+# Whether one of PID's descendants serves the FUSE connection for DEVICE. This
+# is the positive evidence that the mount was created by this service
+# invocation: the server holds the exact /dev/fuse connection and is in the
+# process tree rooted at the PID mount-run recorded.
+pid_tree_serves_mount() {
+  local root="$1" device="$2" minor="${2##*:}"
+  local pid thread child
+  local -a queue=("$root") children=()
+  while (( ${#queue[@]} )); do
+    pid="${queue[0]}"
+    queue=("${queue[@]:1}")
+    if pid_serves_mount "$pid" "$minor"; then
+      return 0
+    fi
+    # A process can create a child from any thread; read every thread's
+    # children file, not just the main thread's.
+    for thread in "${PROC_ROOT}/${pid}/task/"*; do
+      [[ -r "$thread/children" ]] || continue
+      children=()
+      read -r -a children < "$thread/children" || true
+      for child in "${children[@]}"; do
+        queue+=("$child")
+      done
+    done
+  done
+  return 1
+}
+
 # Whether the mount at TARGET is still the exact instance whose kernel device
-# is DEVICE. The fstype and source are checked too, but the device is what
-# distinguishes this mount from another rclone mount at the same path.
+# is DEVICE and (for v2 state) whose mount ID is MOUNT_ID. Empty MOUNT_ID is
+# the v1 upgrade path, which has to fall back to device identity.
 mount_identity_matches() {
-  local target="$1" device="$2" line fstype source majmin
+  local target="$1" device="$2" mount_id="${3:-}"
+  local line got_id fstype source majmin
   [[ -n "$target" && -n "$device" ]] || return 1
   have findmnt || return 1
-  line="$(findmnt -rn -T "$target" -o FSTYPE,SOURCE,MAJ:MIN 2>/dev/null | head -n1)"
+  line="$(findmnt -rn -T "$target" -o ID,FSTYPE,SOURCE,MAJ:MIN 2>/dev/null | head -n1)"
   [[ -n "$line" ]] || return 1
-  read -r fstype source majmin <<< "$line"
+  read -r got_id fstype source majmin <<< "$line"
   [[ "$fstype" == "fuse.rclone" ]] || return 1
   [[ "$source" == "Filen" || "$source" == "FilenRO" ]] || return 1
-  [[ "$majmin" == "$device" ]]
+  [[ "$majmin" == "$device" ]] || return 1
+  [[ -z "$mount_id" || "$got_id" == "$mount_id" ]]
 }
 
 # Detach the mount recorded by mount-run, if and only if the mount at the
@@ -839,8 +984,10 @@ detach_recorded_mount() {
     rm -f "$MOUNT_STATE"
     return 0
   }
+  # Version 1 state predates the PID/mount-ID proof. It is still safe to detach
+  # because the target, fstype, source and kernel device must all match.
   if [[ -n "$MOUNT_STATE_DEVICE" ]] &&
-    mount_identity_matches "$MOUNT_STATE_TARGET" "$MOUNT_STATE_DEVICE"; then
+    mount_identity_matches "$MOUNT_STATE_TARGET" "$MOUNT_STATE_DEVICE" "$MOUNT_STATE_MOUNT_ID"; then
     if have fusermount3; then fusermount3 -uz "$MOUNT_STATE_TARGET" 2>/dev/null || true; fi
     rm -f "$MOUNT_STATE"
     return 0
@@ -852,34 +999,56 @@ detach_recorded_mount() {
   return 0
 }
 
-# ExecStartPost hook: after filen has spawned, record the kernel identity of
-# the mount it created. If the mount never appears, leave the device empty so
-# cleanup refuses to detach by path alone.
+# ExecStartPost hook: after filen has spawned, record the identity of the mount
+# this invocation created. The recorded PID is the process mount-run became;
+# the mount must be in its namespace, and a descendant must serve that exact
+# FUSE connection. If any link is missing, leave the device empty so cleanup
+# refuses to detach by path alone.
 cmd_record_mount() {
-  local i=0 line fstype source majmin
-  # ExecStartPost can start a few milliseconds before mount-run has written the
-  # state file, so wait briefly for it rather than concluding there is no mount.
+  local i=0 line mount_id fstype source majmin
+  # ExecStartPre removed any previous state before mount-run started, so the
+  # file that appears here belongs to this invocation. Wait for it anyway:
+  # ExecStartPost can start a few milliseconds before mount-run writes it.
   while (( i < 50 )) && [[ ! -f "$MOUNT_STATE" ]]; do
     sleep 0.1
     i=$((i + 1))
   done
   read_mount_state || return 0
+  [[ "$MOUNT_STATE_VERSION" == "2" ]] || return 0
   [[ -z "$MOUNT_STATE_DEVICE" ]] || return 0
+  [[ -n "$MOUNT_STATE_PID" && -n "$MOUNT_STATE_PID_START" &&
+    -n "$MOUNT_STATE_BASE_ID" ]] || return 0
   i=0
-  while (( i < 20 )); do
-    if line="$(findmnt -rn -T "$MOUNT_STATE_TARGET" -o FSTYPE,SOURCE,MAJ:MIN 2>/dev/null | head -n1)" &&
+  while (( i < RECORD_MOUNT_TRIES )); do
+    # A dead process or a recycled PID must never authorize a mount record,
+    # even if the mount is still visible in the shared mount namespace.
+    pid_matches_start "$MOUNT_STATE_PID" "$MOUNT_STATE_PID_START" || return 0
+    if line="$(findmnt -rn -T "$MOUNT_STATE_TARGET" -o ID,FSTYPE,SOURCE,MAJ:MIN 2>/dev/null | head -n1)" &&
       [[ -n "$line" ]]; then
-      read -r fstype source majmin <<< "$line"
-      if [[ "$fstype" == "fuse.rclone" ]] &&
+      read -r mount_id fstype source majmin <<< "$line"
+      if [[ -n "$mount_id" && "$mount_id" != "$MOUNT_STATE_BASE_ID" ]] &&
+        [[ "$fstype" == "fuse.rclone" ]] &&
         [[ "$source" == "Filen" || "$source" == "FilenRO" ]] &&
-        [[ -n "$majmin" ]]; then
-        write_mount_state "$MOUNT_STATE_TARGET" "$MOUNT_STATE_INSTANCE" "$majmin"
+        [[ -n "$majmin" ]] &&
+        pid_has_mount "$MOUNT_STATE_PID" "$mount_id" "$majmin" &&
+        pid_tree_serves_mount "$MOUNT_STATE_PID" "$majmin"; then
+        write_mount_state "$MOUNT_STATE_TARGET" "$MOUNT_STATE_INSTANCE" \
+          "$MOUNT_STATE_PID" "$MOUNT_STATE_PID_START" "$MOUNT_STATE_BASE_ID" \
+          "$mount_id" "$majmin"
         return 0
       fi
     fi
     sleep 1
     i=$((i + 1))
   done
+  return 0
+}
+
+# ExecStartPre hook: clear only the exact mount recorded by a previous run
+# before mount-run writes this run's state, so record-mount can never read the
+# previous run's identity.
+cmd_cleanup_stale() {
+  detach_recorded_mount
   return 0
 }
 
@@ -906,6 +1075,21 @@ cmd_install() {
   fi
 }
 
+# All operations that can log out, remove, or reuse the fixed provisioning
+# directory take this lock. It lives in the per-user runtime directory, so it
+# cannot outlive the session, and flock releases it automatically if setup is
+# killed. A second operation fails fast instead of treating a live sign-in as
+# abandoned.
+acquire_provision_lock() {
+  have flock || die "flock is required to serialize provisioning and uninstall"
+  mkdir -p "$(dirname "$PROVISION_LOCK")"
+  exec {PROVISION_LOCK_FD}>"$PROVISION_LOCK"
+  chmod 0600 "$PROVISION_LOCK" 2>/dev/null || true
+  if ! flock -n "$PROVISION_LOCK_FD"; then
+    die "another 'setup provision' or 'setup uninstall' is already running"
+  fi
+}
+
 cmd_provision() {
   [[ -x "$FILEN_BIN" ]] || die "the filen binary is missing; run 'setup install' first"
   have systemd-creds || die "systemd-creds is required (systemd >= 256)"
@@ -917,6 +1101,7 @@ cmd_provision() {
   if [[ ! -t 0 || ! -t 1 ]]; then
     die "provisioning is interactive; run 'setup provision' in a terminal"
   fi
+  acquire_provision_lock
 
   local config plaintext staged
   # The config dir is fixed rather than a random mktemp path. The CLI scopes
@@ -1017,6 +1202,9 @@ cmd_provision() {
 
 cmd_uninstall() {
   local purge="${1:-}" unit file mount_root
+  # Serialize with provisioning: a live sign-in must not be mistaken for an
+  # abandoned retry directory and logged out or deleted underneath the user.
+  acquire_provision_lock
   # Capture the mount folder before the settings file is removed.
   load_settings
   mount_root="$MOUNT_ROOT"
@@ -1305,6 +1493,7 @@ main() {
     settings)          cmd_settings "$@" ;;
     mount-run)         cmd_mount_run "$@" ;;
     record-mount)      cmd_record_mount ;;
+    cleanup-stale)     cmd_cleanup_stale ;;
     cleanup)           cmd_cleanup ;;
     provision)         cmd_provision "$@" ;;
     uninstall|--uninstall) cmd_uninstall "${1:-}" ;;

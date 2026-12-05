@@ -8,6 +8,22 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Security
+
+- Mount ownership is now proven before a mount is recorded. `mount-run` refuses
+  to start when the target is already a mount point, records the service PID,
+  its start time and the covering mount ID, and `record-mount` accepts the
+  mount only when its mount ID is new, it is in the service process's mount
+  namespace, and a descendant of that process serves the exact `/dev/fuse`
+  connection. Cleanup detaches only that mount ID and device. Device-only state
+  written by 0.2.11 and earlier is still accepted for the upgrade path.
+- The mount unit clears stale recorded state in `ExecStartPre` before the new
+  state is written, so the post-start hook can never read the previous run's
+  identity.
+- `provision` and `uninstall` now share a per-user lock around the fixed
+  provisioning directory. A second operation fails instead of logging out or
+  deleting a live sign-in, or treating it as an abandoned retry target.
+
 ## [0.2.11] - 2026-12-05
 
 ### Fixed

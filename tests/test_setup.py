@@ -5,6 +5,7 @@ Written with unittest (stdlib) so the suite runs without extra dependencies;
 pytest collects unittest.TestCase classes unchanged.
 """
 
+import fcntl
 import json
 import os
 import subprocess
@@ -80,6 +81,68 @@ def write_exec(path, body):
     path.write_text(body, encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+FAKE_FINDMNT = """#!/usr/bin/env bash
+case "$*" in
+  *"ID,FSTYPE,SOURCE,MAJ:MIN"*) printf '%s\\n' "${FAKE_FINDMNT_LINE:-}" ;;
+  *"-o ID"*) printf '%s\\n' "${FAKE_FINDMNT_ID:-60}" ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+def install_fake_findmnt(harness, line="", mount_id="60"):
+    write_exec(harness.fake_bin / "findmnt", FAKE_FINDMNT)
+    harness.env["FAKE_FINDMNT_LINE"] = line
+    harness.env["FAKE_FINDMNT_ID"] = mount_id
+
+
+def write_fake_proc(root, pid=4321, start=999, mount_id=358, device="0:132",
+                    target="/mnt/filen", child=None, child_minor=None):
+    """Build a /proc-shaped fixture for pid, mountinfo and a FUSE child.
+
+    The main process gets a stat line with the requested start time and a
+    mountinfo entry for the mount. The child, when given, holds /dev/fuse on fd
+    3 with a fuse_connection equal to child_minor (defaulting to the mount's
+    minor).
+    """
+    root = Path(root)
+    proc = root / str(pid)
+    (proc / "task" / str(pid)).mkdir(parents=True, exist_ok=True)
+    after = ["S"] + ["0"] * 18 + [str(start)] + ["0"] * 30
+    (proc / "stat").write_text(f"{pid} (setup) " + " ".join(after) + "\n",
+                               encoding="utf-8")
+    (proc / "mountinfo").write_text(
+        f"{mount_id} 60 {device} / {target} rw,nosuid,nodev - fuse.rclone Filen rw\n",
+        encoding="utf-8",
+    )
+    if child is not None:
+        (proc / "task" / str(pid) / "children").write_text(f"{child}\n",
+                                                            encoding="utf-8")
+        cdir = root / str(child)
+        (cdir / "fd").mkdir(parents=True, exist_ok=True)
+        link = cdir / "fd" / "3"
+        if link.is_symlink():
+            link.unlink()
+        os.symlink("/dev/fuse", link)
+        (cdir / "fdinfo").mkdir(parents=True, exist_ok=True)
+        minor = device.split(":")[1] if child_minor is None else child_minor
+        (cdir / "fdinfo" / "3").write_text(
+            "pos:\t0\nflags:\t02100002\nmnt_id:\t30\nino:\t87\n"
+            f"fuse_connection:\t{minor}\n",
+            encoding="utf-8",
+        )
+    return proc
+
+
+def mount_state_fields(path):
+    fields = {}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            fields[key] = value
+    return fields
 
 
 class Harness:
@@ -423,6 +486,8 @@ class SetupTest(unittest.TestCase):
 
     def test_cleanup_only_detaches_the_plugins_own_mount(self):
         unit = self.h.run("render-unit", "filen-mount").stdout
+        self.assertIn("ExecStartPre=", unit)
+        self.assertIn("cleanup-stale", unit)
         self.assertIn("ExecStartPost=", unit)
         self.assertIn("record-mount", unit)
         self.assertIn("ExecStopPost=", unit)
@@ -435,17 +500,126 @@ class SetupTest(unittest.TestCase):
         unmounts = [line for line in setup_text.splitlines() if "fusermount3 -uz" in line]
         self.assertEqual(len(unmounts), 1, unmounts)
         self.assertIn('fusermount3 -uz "$MOUNT_STATE_TARGET"', unmounts[0])
-        self.assertEqual(setup_text.count("detach_recorded_mount"), 4)
+        self.assertEqual(setup_text.count("detach_recorded_mount"), 5)
 
-    def test_record_mount_and_cleanup_use_the_kernel_identity(self):
+    def test_mount_run_refuses_a_preexisting_mountpoint(self):
+        self.h.seed_binaries()
+        self.h.env["FAKE_MOUNTPOINT_RC"] = "0"
+
+        result = self.h.run(
+            "mount-run",
+            "--config-dir",
+            str(self.h.runtime / "filen"),
+            "--auth-config-path",
+            str(self.h.tmp / "auth"),
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already a mount point", result.stderr)
+        self.assertFalse((self.h.data_dir / "mount-state").exists())
+
+    def test_record_mount_requires_the_service_process_tree_to_serve_the_mount(self):
         target = self.h.home / "Filen"
         state = self.h.data_dir / "mount-state"
         state.parent.mkdir(parents=True, exist_ok=True)
-        write_exec(
-            self.h.fake_bin / "findmnt",
-            "#!/usr/bin/env bash\n"
-            'case "$*" in *"FSTYPE,SOURCE,MAJ:MIN"*) printf "fuse.rclone Filen 0:132\\n" ;; esac\n',
+        proc = self.h.tmp / "proc"
+        write_fake_proc(proc, target=str(target), child=4322)
+        install_fake_findmnt(self.h, line="358 fuse.rclone Filen 0:132")
+        self.h.env["OMARCHY_FILEN_PROC_ROOT"] = str(proc)
+        self.h.env["OMARCHY_FILEN_RECORD_MOUNT_TRIES"] = "1"
+        state.write_text(
+            "version=2\n"
+            f"target={target}\n"
+            "instance=instance-1\n"
+            "pid=4321\n"
+            "pid_start=999\n"
+            "base_id=60\n"
+            "mount_id=\n"
+            "device=\n",
+            encoding="utf-8",
         )
+
+        self.assertEqual(self.h.run("record-mount").returncode, 0)
+
+        fields = mount_state_fields(state)
+        self.assertEqual(fields["mount_id"], "358")
+        self.assertEqual(fields["device"], "0:132")
+
+        # A mount observed at the target, but served by a FUSE connection other
+        # than the recorded device, is not this invocation's mount.
+        write_fake_proc(proc, target=str(target), child=4322, child_minor="999")
+        state.write_text(
+            "version=2\n"
+            f"target={target}\n"
+            "instance=instance-2\n"
+            "pid=4321\n"
+            "pid_start=999\n"
+            "base_id=60\n"
+            "mount_id=\n"
+            "device=\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(self.h.run("record-mount").returncode, 0)
+        fields = mount_state_fields(state)
+        self.assertEqual(fields["mount_id"], "")
+        self.assertEqual(fields["device"], "")
+
+        # A recycled PID (same number, different start time) is refused too.
+        state.write_text(
+            "version=2\n"
+            f"target={target}\n"
+            "instance=instance-3\n"
+            "pid=4321\n"
+            "pid_start=111\n"
+            "base_id=60\n"
+            "mount_id=\n"
+            "device=\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(self.h.run("record-mount").returncode, 0)
+        fields = mount_state_fields(state)
+        self.assertEqual(fields["mount_id"], "")
+        self.assertEqual(fields["device"], "")
+
+    def test_record_mount_requires_the_mount_in_the_service_namespace(self):
+        target = self.h.home / "Filen"
+        state = self.h.data_dir / "mount-state"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        proc = self.h.tmp / "proc"
+        write_fake_proc(proc, target=str(target), child=4322)
+        # The target appears in the namespace, but at a different mount ID than
+        # the one findmnt reports. The device alone is not enough.
+        (proc / "4321" / "mountinfo").write_text(
+            f"399 60 0:132 / {target} rw - fuse.rclone Filen rw\n",
+            encoding="utf-8",
+        )
+        install_fake_findmnt(
+            self.h, line="358 fuse.rclone Filen 0:132"
+        )
+        self.h.env["OMARCHY_FILEN_PROC_ROOT"] = str(proc)
+        self.h.env["OMARCHY_FILEN_RECORD_MOUNT_TRIES"] = "1"
+        state.write_text(
+            "version=2\n"
+            f"target={target}\n"
+            "instance=instance-1\n"
+            "pid=4321\n"
+            "pid_start=999\n"
+            "base_id=60\n"
+            "mount_id=\n"
+            "device=\n",
+            encoding="utf-8",
+        )
+
+        self.assertEqual(self.h.run("record-mount").returncode, 0)
+
+        fields = mount_state_fields(state)
+        self.assertEqual(fields["mount_id"], "")
+        self.assertEqual(fields["device"], "")
+
+    def test_cleanup_requires_both_mount_id_and_device(self):
+        target = self.h.home / "Filen"
+        state = self.h.data_dir / "mount-state"
+        state.parent.mkdir(parents=True, exist_ok=True)
         log = self.h.tmp / "fusermount.log"
         write_exec(
             self.h.fake_bin / "fusermount3",
@@ -453,24 +627,38 @@ class SetupTest(unittest.TestCase):
         )
         self.h.env["FUSERMOUNT_LOG"] = str(log)
 
-        state.write_text("{}\ninstance-1\n".format(target), encoding="utf-8")
-        self.assertEqual(self.h.run("record-mount").returncode, 0)
-        self.assertEqual(
-            state.read_text(encoding="utf-8").splitlines(),
-            [str(target), "instance-1", "0:132"],
-        )
+        def write_state(mount_id, device):
+            state.write_text(
+                "version=2\n"
+                f"target={target}\n"
+                "instance=instance-1\n"
+                "pid=4321\n"
+                "pid_start=999\n"
+                "base_id=60\n"
+                f"mount_id={mount_id}\n"
+                f"device={device}\n",
+                encoding="utf-8",
+            )
 
+        # Matching mount ID and device: detach.
+        install_fake_findmnt(self.h, line="358 fuse.rclone Filen 0:132")
+        write_state("358", "0:132")
         self.assertEqual(self.h.run("cleanup").returncode, 0)
-        self.assertIn("-uz {}".format(target), log.read_text(encoding="utf-8"))
+        self.assertIn(f"-uz {target}", log.read_text(encoding="utf-8"))
         self.assertFalse(state.exists())
 
-        # A mount whose kernel device differs is not detached, even if the path
-        # and source happen to look identical.
-        state.write_text("{}\ninstance-2\n9:999\n".format(target), encoding="utf-8")
+        # Same device, different mount ID: leave it alone.
         log.unlink()
+        write_state("359", "0:132")
         self.assertEqual(self.h.run("cleanup").returncode, 0)
         self.assertFalse(log.exists(), "a different mount instance must not be detached")
         self.assertFalse(state.exists())
+
+        # Version 1 state only has a device; it still detaches on an exact match
+        # so upgrading from 0.2.x can clean up its own stale mount.
+        state.write_text(f"{target}\ninstance-legacy\n0:132\n", encoding="utf-8")
+        self.assertEqual(self.h.run("cleanup").returncode, 0)
+        self.assertIn(f"-uz {target}", log.read_text(encoding="utf-8"))
 
     # -------------------------------------------------------------- settings
 
@@ -886,6 +1074,35 @@ class SetupTest(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("interactive", result.stderr)
+
+    def test_provision_and_uninstall_share_one_lock(self):
+        self.h.seed_binaries()
+        write_exec(self.h.filen_bin, FAKE_PROVISION_FILEN)
+        self.h.run("install")
+        (self.h.provision_dir / "config").mkdir(parents=True, exist_ok=True)
+        lock = self.h.runtime / "omarchy-filen-provision.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            rc, out = self.h.run_tty("provision")
+            self.assertNotEqual(rc, 0)
+            self.assertIn("already running", out)
+
+            result = self.h.run("uninstall")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("already running", result.stderr)
+            self.assertTrue(self.h.data_dir.exists(), "locked uninstall must not remove data")
+            self.assertTrue(self.h.provision_dir.exists(), "retry target is kept")
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+        # The lock is advisory and released on exit, so the next operation works.
+        self.h.env["FAKE_MOUNTPOINT_RC"] = "0"
+        rc, out = self.h.run_tty("provision")
+        self.assertEqual(rc, 0, out)
 
     # ------------------------------------------------------------- provision
 

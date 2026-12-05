@@ -93,9 +93,10 @@ exit 0
 """
 
 FAKE_MOUNTPOINT = r"""#!/usr/bin/env bash
-# Report the configured mount root as present; the fake systemd user manager
-# "started" the unit, and there is no real FUSE in a hermetic test.
-exit 0
+# The fake systemd user manager "started" the unit, so the mount is normally
+# reported present. A test that exercises mount-run itself sets the override to
+# 1, because nothing is mounted before filen runs in the hermetic tree.
+exit "${FAKE_MOUNTPOINT_RC:-0}"
 """
 
 FAKE_FUSERMOUNT = "#!/usr/bin/env bash\nexit 0\n"

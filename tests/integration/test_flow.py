@@ -254,15 +254,29 @@ class MountRunFlowTest(_Base):
         auth = self.h.tmp / "auth"
 
         result = self.h.run(
-            "mount-run", "--config-dir", str(cfg), "--auth-config-path", str(auth)
+            "mount-run",
+            "--config-dir",
+            str(cfg),
+            "--auth-config-path",
+            str(auth),
+            env=dict(self.h.env, FAKE_MOUNTPOINT_RC="1"),
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(root.is_dir(), "missing mount root is created")
-        state = (self.h.data_dir / "mount-state").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(state[0], str(root), "mount target is recorded")
-        self.assertTrue(state[1], "mount instance is recorded")
-        self.assertEqual(state[2] if len(state) > 2 else "", "", "device is recorded only after the mount appears")
+        state = {}
+        for line in (self.h.data_dir / "mount-state").read_text(
+            encoding="utf-8"
+        ).splitlines():
+            key, value = line.split("=", 1)
+            state[key] = value
+        self.assertEqual(state["target"], str(root), "mount target is recorded")
+        self.assertTrue(state["instance"], "mount instance is recorded")
+        self.assertTrue(state["pid"].isdigit(), "service PID is recorded")
+        self.assertTrue(state["pid_start"].isdigit(), "PID start time is recorded")
+        self.assertTrue(state["base_id"].isdigit(), "pre-start mount ID is recorded")
+        self.assertEqual(state["mount_id"], "", "mount ID is recorded only after the mount appears")
+        self.assertEqual(state["device"], "", "device is recorded only after the mount appears")
         link = cfg / "rclone" / target
         self.assertTrue(link.is_symlink(), "rclone pre-seed symlink")
         self.assertEqual(
