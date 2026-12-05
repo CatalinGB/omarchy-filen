@@ -8,6 +8,8 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.2.12] - 2026-12-05
+
 ### Security
 
 - Mount ownership is now proven before a mount is recorded. `mount-run` refuses
