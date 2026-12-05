@@ -8,6 +8,17 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-05
+
+### Fixed
+
+- The mount's pre-start cleanup now uses the same ownership check as the
+  stop hook and uninstall. In 0.2.8 that one call site still detached whatever
+  was at the mount folder, so a dead mount left there by another application
+  was removed before Filen started. The regression test for this now counts the
+  unmount call sites in `bin/setup`; the earlier version of that test matched
+  only the wording of two of the three sites and passed against 0.2.8.
+
 ## [0.2.8] - 2026-12-05
 
 ### Security
