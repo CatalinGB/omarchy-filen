@@ -8,6 +8,21 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-05
+
+### Security
+
+- Provisioning now uses a fixed, private config directory and retains it when
+  the temporary CLI keyring login cannot be removed. That case fails
+  provisioning, prints the exact retry command, and the next `setup provision`
+  retries the logout before prompting for a new login. A failed sign-in,
+  encryption or logout can no longer silently leave a plaintext login in the
+  passwordless keyring.
+- Mount cleanup records the exact target and the kernel `major:minor` device of
+  the mount at startup. The stop hook, pre-start cleanup and uninstall detach
+  only that recorded mount instance; a changed settings path or a different
+  mount at the old target is left alone.
+
 ## [0.2.9] - 2026-12-05
 
 ### Fixed
