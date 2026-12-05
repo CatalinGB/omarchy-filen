@@ -857,8 +857,15 @@ detach_recorded_mount() {
 # cleanup refuses to detach by path alone.
 cmd_record_mount() {
   local i=0 line fstype source majmin
+  # ExecStartPost can start a few milliseconds before mount-run has written the
+  # state file, so wait briefly for it rather than concluding there is no mount.
+  while (( i < 50 )) && [[ ! -f "$MOUNT_STATE" ]]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
   read_mount_state || return 0
   [[ -z "$MOUNT_STATE_DEVICE" ]] || return 0
+  i=0
   while (( i < 20 )); do
     if line="$(findmnt -rn -T "$MOUNT_STATE_TARGET" -o FSTYPE,SOURCE,MAJ:MIN 2>/dev/null | head -n1)" &&
       [[ -n "$line" ]]; then
